@@ -49,6 +49,18 @@
  *                                                       202 status pending: still processing when the
  *                                                       node's wait ended; 400 when rejected
  *
+ * the request of a faucet grant, on the test networks only:
+ *
+ *   POST /api/v1/faucet  (body: { address }, canonical JSON) -> { txid, status, amount }
+ *                                                       the node pays the amount from its own address to the
+ *                                                       address; 200 status included, 202 status pending;
+ *                                                       403 on any network other than devnet and testnet, and
+ *                                                       on a validator; 400 for an invalid address, for one
+ *                                                       that holds the amount already and while the node
+ *                                                       cannot pay. requestFaucet reads the network from the
+ *                                                       read address first and sends nothing to the node on
+ *                                                       any other network
+ *
  * and the collection of the signatures of a multisig contract call. The requests waiting for signatures are
  * kept by the Accountable Node alone, not on the chain, so a mirror cannot serve them: these five calls go to
  * the node address. Every POST body is canonical JSON, the node refuses any other with ERR_NONCANONICAL_JSON:
@@ -102,6 +114,7 @@ const ENDPOINTS = {
     contract: (cid: string) => `/api/v1/contracts/${encodeURIComponent(cid)}`,
     cell: (key: string) => `/api/v1/cell?key=${encodeURIComponent(key)}`,
     submit: () => '/api/v1/transactions',
+    faucet: () => '/api/v1/faucet',
     multisig: (signer?: string, status?: string) => `/api/v1/multisig${signer ? `?signer=${encodeURIComponent(signer)}${status ? `&status=${encodeURIComponent(status)}` : ''}` : ''}`,
     multisigRequest: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}`,
     multisigSignatures: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}/signatures`,
@@ -111,6 +124,9 @@ const ENDPOINTS = {
 };
 
 const REQUEST_TIMEOUT_MS = 10000;
+
+/** The networks whose Accountable Node serves the faucet. requestFaucet sends nothing to the node on any other network. */
+export const FAUCET_NETWORKS: readonly string[] = ['devnet', 'testnet'];
 
 export interface ChainStatus {
     chainId: number;
@@ -212,6 +228,12 @@ export interface SubmitResult {
     txid: string;
     /** included: the engine wrote the block (200); pending: still processing when the node's wait ended (202) */
     status: 'included' | 'pending';
+}
+
+/** The answer of requestFaucet: the node's transfer to the address, and the amount it pays */
+export interface FaucetResult extends SubmitResult {
+    /** decimal string, the amount of the grant */
+    amount: string;
 }
 
 /** The answer of submitWithSequenceRetry: the node's answer, with the sequence the accepted transaction carries */
@@ -633,6 +655,26 @@ export async function submitWithSequenceRetry(sequence: number, signedTransactio
         const result = await submitTransaction(await signedTransaction(expected));
         return { ...result, sequence: expected, resubmitted: true };
     }
+}
+
+/**
+ * Request a faucet grant for an address: the Accountable Node of a test network pays the amount from its own
+ * address. The network is read from the read address first, and on any network outside FAUCET_NETWORKS the
+ * request is refused here and nothing is sent to the node. The node checks the network again and decides the
+ * rest: its refusals (403 on another network or on a validator, 400 for an invalid address, for one that holds
+ * the amount already and while the node cannot pay) are thrown as ApiError with its code and status.
+ * @param address The user address that receives the grant
+ * @returns The node's answer: the transfer's txid, its status and the amount
+ */
+export async function requestFaucet(address: string): Promise<FaucetResult> {
+    const { network } = await fetchStatus();
+    if (!FAUCET_NETWORKS.includes(network)) {
+        throw new ApiError(`The faucet is not available on ${network}: it is served on ${FAUCET_NETWORKS.join(' and ')} only. No request was sent to the Accountable Node.`);
+    }
+    return request('node', ENDPOINTS.faucet(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeDeterministicJSON({ address }, { asString: true }) }, body => {
+        if (!isRecord(body)) throw new ApiError('The faucet response is not an object');
+        return { txid: expectString(body, 'txid', 'faucet'), status: body.status === 'pending' ? 'pending' : 'included', amount: expectString(body, 'amount', 'faucet') };
+    });
 }
 
 const MULTISIG_STATUSES: readonly string[] = ['pending', 'submitted', 'expired', 'stale'] satisfies PendingMultisigStatus[];

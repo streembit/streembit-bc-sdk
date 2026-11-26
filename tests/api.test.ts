@@ -325,3 +325,139 @@ describe('Transaction lookup from the read mirror', () => {
         assert.deepEqual(nodeHits, []);
     });
 });
+
+describe('Faucet request', () => {
+    const TXID = 'c'.repeat(64);
+    let node: Server;
+    let read: Server;
+    let nodeUrl = '';
+    let readUrl = '';
+    /** The network name the read server reports */
+    let network = 'devnet';
+    /** How the node server answers the faucet route */
+    let nodeAnswer: 'included' | 'pending' | 'forbidden' | 'held' | 'partial' = 'included';
+    const nodeHits: string[] = [];
+    const readHits: string[] = [];
+    let nodeBody = '';
+
+    /** Answers like a read mirror: the status with the network of the test */
+    function handleRead(req: IncomingMessage, res: ServerResponse): void {
+        readHits.push(`${req.method} ${req.url}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ chainId: 1337, version: 1, network, height: 42, tip: 'ab'.repeat(32) }));
+    }
+
+    /** Answers like the Accountable Node's faucet route, in the way the test chose */
+    function handleNode(req: IncomingMessage, res: ServerResponse): void {
+        nodeHits.push(`${req.method} ${req.url}`);
+        let data = '';
+        req.on('data', chunk => { data += chunk; });
+        req.on('end', () => {
+            nodeBody = data;
+            const reply = (status: number, body: unknown): void => {
+                res.writeHead(status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(body));
+            };
+            if (req.url !== '/api/v1/faucet' || req.method !== 'POST') return reply(404, { error: 'not found' });
+            if (nodeAnswer === 'pending') return reply(202, { txid: TXID, status: 'pending', amount: '0.5' });
+            if (nodeAnswer === 'forbidden') return reply(403, { error: 'ERR_FORBIDDEN', message: 'The faucet is not available on mainnet', details: { network: 'mainnet' } });
+            if (nodeAnswer === 'held') return reply(400, { error: 'ERR_INVALID_TRANSACTION', message: `Address ${ACCOUNT} already holds 0.5 SBRIT or more`, details: { field: 'address', limit: '0.5' } });
+            if (nodeAnswer === 'partial') return reply(200, { status: 'included', amount: '0.5' });
+            reply(200, { txid: TXID, status: 'included', amount: '0.5' });
+        });
+    }
+
+    async function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ server: Server; url: string }> {
+        const server = createServer(handler);
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        return { server, url: `http://127.0.0.1:${address.port}` };
+    }
+
+    /** Both addresses configured, the given network and node answer, and empty request records */
+    function arrange(name: string, answer: typeof nodeAnswer = 'included'): void {
+        api.configureApi(nodeUrl);
+        api.configureReadApi(readUrl);
+        network = name;
+        nodeAnswer = answer;
+        nodeHits.length = 0;
+        readHits.length = 0;
+        nodeBody = '';
+    }
+
+    before(async () => {
+        ({ server: node, url: nodeUrl } = await listen(handleNode));
+        ({ server: read, url: readUrl } = await listen(handleRead));
+    });
+
+    after(async () => {
+        api.configureReadApi('');
+        await new Promise<void>(resolve => node.close(() => resolve()));
+        await new Promise<void>(resolve => read.close(() => resolve()));
+    });
+
+    for (const name of ['devnet', 'testnet']) {
+        it(`on ${name} reads the network from the read address and sends the address to the node`, async () => {
+            arrange(name);
+            assert.deepEqual(await api.requestFaucet(ACCOUNT), { txid: TXID, status: 'included', amount: '0.5' });
+            assert.deepEqual(readHits, ['GET /api/v1/status']);
+            assert.deepEqual(nodeHits, ['POST /api/v1/faucet']);
+            assert.equal(nodeBody, `{"address":"${ACCOUNT}"}`);
+        });
+    }
+
+    it('on mainnet refuses and sends nothing to the node', async () => {
+        arrange('mainnet');
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.status === 0 && err.code === '' && /not available on mainnet/.test(err.message));
+        assert.deepEqual(readHits, ['GET /api/v1/status']);
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('on a network of an unknown name refuses and sends nothing to the node', async () => {
+        for (const name of ['', 'Devnet', 'testnet2', 'main']) {
+            arrange(name);
+            await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && /faucet is not available/.test(err.message));
+            assert.deepEqual(nodeHits, []);
+        }
+    });
+
+    it('lists devnet and testnet, and nothing else, as the faucet networks', () => {
+        assert.deepEqual([...api.FAUCET_NETWORKS], ['devnet', 'testnet']);
+    });
+
+    it('refuses while no read address is configured, and sends nothing to the node', async () => {
+        arrange('devnet');
+        api.configureReadApi('');
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && /read API address is required/.test(err.message));
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('refuses while the read address does not answer, and sends nothing to the node', async () => {
+        arrange('devnet');
+        const closed = await listen(handleRead);
+        await new Promise<void>(resolve => closed.server.close(() => resolve()));
+        api.configureReadApi(closed.url);
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The read API at ${closed.url} did not answer`));
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('returns a grant the node is still processing as pending', async () => {
+        arrange('testnet', 'pending');
+        assert.deepEqual(await api.requestFaucet(ACCOUNT), { txid: TXID, status: 'pending', amount: '0.5' });
+    });
+
+    it('throws the refusals of the node as ApiError with its code, status and details', async () => {
+        // The read address reports a test network while the node address is a mainnet node: the node is the judge
+        arrange('testnet', 'forbidden');
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.status === 403 && err.code === 'ERR_FORBIDDEN' && /not available on mainnet/.test(err.message));
+        assert.deepEqual(nodeHits, ['POST /api/v1/faucet']);
+        arrange('devnet', 'held');
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.status === 400 && err.code === 'ERR_INVALID_TRANSACTION' && (err.details as { limit?: string }).limit === '0.5');
+    });
+
+    it('reports an answer without a txid, naming the node address', async () => {
+        arrange('devnet', 'partial');
+        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The node API at ${nodeUrl}: `) && /"txid"/.test(err.message));
+    });
+});

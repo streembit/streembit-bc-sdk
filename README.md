@@ -70,7 +70,7 @@ The API client calls two addresses, and both are required:
 | Address | Set by | Calls |
 |---|---|---|
 | read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()` |
-| node | `configureApi(url)`, read back with `apiBaseUrl()` | the submission of a signed transaction: `submitTransaction`, `submitWithSequenceRetry`; the multisig requests: `createMultisigRequest`, `fetchMultisigRequests`, `fetchMultisigRequest`, `sendMultisigSignature`, `submitMultisigRequest` |
+| node | `configureApi(url)`, read back with `apiBaseUrl()` | the submission of a signed transaction: `submitTransaction`, `submitWithSequenceRetry`; the faucet of a test network: `requestFaucet`; the multisig requests: `createMultisigRequest`, `fetchMultisigRequests`, `fetchMultisigRequest`, `sendMultisigSignature`, `submitMultisigRequest` |
 
 The read address is a read mirror; the node address is the Accountable Node. No read of the chain is sent to
 the node, and there is no fallback: a read while no read address is configured (or after `configureReadApi('')`) is refused
@@ -101,6 +101,13 @@ name the one it expects (`ERR_INVALID_SEQUENCE`, `details.expected`); the transa
 again with that sequence and submitted once more. `submitWithSequenceRetry(sequence, signedTransaction)` does
 both steps: it calls `signedTransaction` with the sequence to sign with, once, or twice when the node names
 another one, and answers the node's result with the sequence the accepted transaction carries.
+
+Faucet: `requestFaucet(address)` asks the Accountable Node of a test network for SBRIT to pay transaction fees
+with, and answers `{ txid, status, amount }`. The request needs no signature. The faucet exists on the networks
+of `FAUCET_NETWORKS`, `devnet` and `testnet`, only: `requestFaucet` reads the network from the read address
+first, and on any other network it throws and sends nothing to the node. The node checks the network again and
+is the judge; its refusals are thrown as they came: 403 on another network and on a validator, 400 for an
+invalid address, for an address that holds the amount already, and while the node cannot pay.
 
 Multisig: a contract call that needs several signatures is parked at the Accountable Node, which collects the
 signatures and submits the transaction when the threshold is reached. The requests are kept by the node alone,
