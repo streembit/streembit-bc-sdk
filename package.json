@@ -1,6 +1,6 @@
 {
   "name": "streembit-bc-sdk",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Streembit Blockchain SDK: wallet core and Accountable Node API client",
   "license": "MIT",
   "repository": {
@@ -59,7 +59,7 @@
     "@scure/bip32": "2.4.0",
     "@scure/bip39": "2.4.0",
     "decimal.js": "10.6.0",
-    "streembit-bc-types": "1.0.3"
+    "streembit-bc-types": "1.0.5"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
