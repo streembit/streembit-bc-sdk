@@ -3,9 +3,10 @@
  *
  * Writes tests/wallet-vectors.json: the values the wallet core must reproduce byte for byte. Everything
  * that has an implementation outside this package is produced by that implementation, not by src/:
- * keys by bip39, bip32 and tiny-secp256k1; SHA-256, RIPEMD-160, the ECDSA signature, the scrypt key and
- * AES-256-GCM by node:crypto (OpenSSL); Blake2b by blakejs. Only the deterministic JSON and the
- * Base58Check encoding, which exist nowhere else, come from src/.
+ * the secp256k1 keys and the ML-DSA seeds by bip39, bip32 and tiny-secp256k1; the ML-DSA public keys and the
+ * ML-DSA signatures by @noble/post-quantum; the ECDSA signatures by tiny-secp256k1, which emits low-S;
+ * SHA-256, RIPEMD-160, the scrypt key and AES-256-GCM by node:crypto (OpenSSL); Blake2b by blakejs. Only the
+ * deterministic JSON and the Base58Check encoding, which exist nowhere else, come from src/.
  *
  * The mnemonic and keys below are public test values. Never use them for anything but tests.
  *
@@ -14,20 +15,33 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, createSign, createPrivateKey, createECDH, createCipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createHash, createCipheriv, randomBytes, scryptSync } from 'node:crypto';
 import * as blake from 'blakejs';
 import { mnemonicToSeedSync } from 'bip39';
 import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ADDRESS_PREFIX_USER, ADDRESS_PREFIX_CONTRACT, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
-import type { Transaction, ContractCallTransaction } from 'streembit-bc-types';
+import type { Transaction, ContractCallTransaction, TransactionSignature } from 'streembit-bc-types';
 
 import { encodeDeterministicJSON, base58checkEncode, serializeForSigning, STREEMBIT_COIN_TYPE, DEFAULT_SCRYPT_PARAMS, WALLET_KDF } from '../src';
 
-const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const TEST_MNEMONIC = `${'abandon '.repeat(23)}art`;
+const REFUSED_MNEMONIC = `${'abandon '.repeat(11)}about`;
 const TEST_PASSWORD = 'Wallet-Vectors#2026';
 const CHAIN_ID = 1337;
 const VERSION = 1;
+const SCHEME = 'secp256k1+ml-dsa-65';
+const MLDSA_CONTEXT = Buffer.from('streembit', 'utf8');
+
+interface Account {
+    path: string;
+    mldsaPath: string;
+    privateKey: string;
+    mldsaSeed: string;
+    publicKey: string[];
+    address: string;
+}
 
 const sha256 = (data: Buffer): Buffer => createHash('sha256').update(data).digest();
 const ripemd160 = (data: Buffer): Buffer => createHash('ripemd160').update(data).digest();
@@ -35,32 +49,69 @@ const hash160 = (data: Buffer): Buffer => ripemd160(sha256(data));
 const blake2b256 = (data: Buffer): Buffer => Buffer.from(blake.blake2b(data, undefined, 32));
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 
-function deriveAccount(seed: Buffer, accountIndex: number, addressIndex: number): { path: string; privateKey: string; publicKey: string; address: string } {
-    const derivationPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0/${addressIndex}`;
-    const node = BIP32Factory(ecc).fromSeed(seed).derivePath(derivationPath);
-    if (!node.privateKey) throw new Error(`[vectors] No private key at ${derivationPath}`);
-    const publicKey = Buffer.from(node.publicKey);
-    return { path: derivationPath, privateKey: hex(node.privateKey), publicKey: hex(publicKey), address: base58checkEncode(ADDRESS_PREFIX_USER, hash160(publicKey)) };
+/** The two keys of a public key list joined: the secp256k1 key (33 bytes), then the ML-DSA key (1,952 bytes). */
+function keyBytes(publicKey: string[]): Buffer {
+    return Buffer.concat([Buffer.from(publicKey[0], 'hex'), Buffer.from(publicKey[1], 'base64')]);
 }
 
-/** HASH160("SB-CID" || chainId LE || cid32) under the contract prefix. */
+/** Blake2b-256("SB-ADDR" || len(scheme) || scheme || secp256k1 key || ML-DSA key) under the two user version bytes. */
+function userAddress(publicKey: string[]): string {
+    const preimage = Buffer.concat([Buffer.from('SB-ADDR', 'utf8'), Buffer.from([SCHEME.length]), Buffer.from(SCHEME, 'utf8'), keyBytes(publicKey)]);
+    return base58checkEncode(ADDRESS_PREFIX_USER, blake2b256(preimage), 2);
+}
+
+function deriveAccount(seed: Buffer, accountIndex: number, addressIndex: number): Account {
+    const derivationPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0/${addressIndex}`;
+    const mldsaPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/1'/${addressIndex}'`;
+    const root = BIP32Factory(ecc).fromSeed(seed);
+    const node = root.derivePath(derivationPath);
+    const mldsaNode = root.derivePath(mldsaPath);
+    if (!node.privateKey) throw new Error(`[vectors] No private key at ${derivationPath}`);
+    if (!mldsaNode.privateKey) throw new Error(`[vectors] No private key at ${mldsaPath}`);
+    const mldsaSeed = Buffer.from(mldsaNode.privateKey);
+    const publicKey = [hex(node.publicKey), Buffer.from(ml_dsa65.keygen(mldsaSeed).publicKey).toString('base64')];
+    return { path: derivationPath, mldsaPath, privateKey: hex(node.privateKey), mldsaSeed: hex(mldsaSeed), publicKey, address: userAddress(publicKey) };
+}
+
+/** Blake2b-256("SB-CID" || chainId LE || cid32) under the two contract version bytes. */
 function contractAddress(chainId: number, cid: Buffer): string {
     const chainIdLE = Buffer.alloc(4);
     chainIdLE.writeUInt32LE(chainId, 0);
-    return base58checkEncode(ADDRESS_PREFIX_CONTRACT, hash160(Buffer.concat([Buffer.from('SB-CID', 'utf8'), chainIdLE, cid])));
+    return base58checkEncode(ADDRESS_PREFIX_CONTRACT, blake2b256(Buffer.concat([Buffer.from('SB-CID', 'utf8'), chainIdLE, cid])), 2);
 }
 
-/** OpenSSL ECDSA over SHA-256 of the data, DER output. */
-function opensslSign(dataHex: string, privateKeyHex: string): string {
-    const privateKeyBuf = Buffer.from(privateKeyHex, 'hex');
-    const ecdh = createECDH('secp256k1');
-    ecdh.setPrivateKey(privateKeyBuf);
-    const pub = ecdh.getPublicKey(null, 'uncompressed');
-    const key = createPrivateKey({
-        key: { kty: 'EC', crv: 'secp256k1', d: privateKeyBuf.toString('base64url'), x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33, 65).toString('base64url') },
-        format: 'jwk'
-    });
-    return createSign('SHA256').update(Buffer.from(dataHex, 'hex')).sign(key).toString('hex');
+/** Blake2b-256(file path || deployer keys || chainId BE) under the two contract version bytes. */
+function deployedContractAddress(filePath: string, deployer: string[], chainId: number): string {
+    const chainIdBE = Buffer.alloc(4);
+    chainIdBE.writeUInt32BE(chainId, 0);
+    return base58checkEncode(ADDRESS_PREFIX_CONTRACT, blake2b256(Buffer.concat([Buffer.from(filePath, 'utf8'), keyBytes(deployer), chainIdBE])), 2);
+}
+
+/** One DER integer: minimal, with a leading zero byte when the high bit is set. */
+function derInteger(value: Uint8Array): Buffer {
+    let start = 0;
+    while (start < value.length - 1 && value[start] === 0) start++;
+    const trimmed = Buffer.from(value.subarray(start));
+    const body = trimmed[0] & 0x80 ? Buffer.concat([Buffer.from([0]), trimmed]) : trimmed;
+    return Buffer.concat([Buffer.from([0x02, body.length]), body]);
+}
+
+/** tiny-secp256k1 ECDSA over SHA-256 of the data (low-S), DER output. */
+function ecdsaSign(dataHex: string, privateKeyHex: string): string {
+    const compact = ecc.sign(sha256(Buffer.from(dataHex, 'hex')), Buffer.from(privateKeyHex, 'hex'));
+    const body = Buffer.concat([derInteger(compact.subarray(0, 32)), derInteger(compact.subarray(32, 64))]);
+    return Buffer.concat([Buffer.from([0x30, body.length]), body]).toString('hex');
+}
+
+/** @noble/post-quantum ML-DSA-65 over the data bytes with the context string, Base64 output. */
+function mldsaSign(dataHex: string, mldsaSeedHex: string): string {
+    const { secretKey } = ml_dsa65.keygen(Buffer.from(mldsaSeedHex, 'hex'));
+    return Buffer.from(ml_dsa65.sign(Buffer.from(dataHex, 'hex'), secretKey, { context: MLDSA_CONTEXT })).toString('base64');
+}
+
+/** The signature envelope of an account over the data, its fields in the order publickey, scheme, signature. */
+function envelope(dataHex: string, account: Account): TransactionSignature {
+    return { publickey: account.publicKey, scheme: SCHEME, signature: [ecdsaSign(dataHex, account.privateKey), mldsaSign(dataHex, account.mldsaSeed)] };
 }
 
 /** Blake2b-256 over chainId || timestamp || payload || JSON(signature) || salt || sequence. */
@@ -85,17 +136,17 @@ function createSalt(saltData: string): string {
     return blake2b256(Buffer.from(encodeDeterministicJSON(saltData))).toString('hex').substring(0, 32);
 }
 
-function signedTransaction(tx: Transaction, privateKey: string, publicKey: string): { tx: Transaction; preimageHex: string; txid: string } {
+function signedTransaction(tx: Transaction, signer: Account): { tx: Transaction; preimageHex: string; txid: string } {
     const preimageHex = serializeForSigning(tx);
-    tx.signature = [{ publickey: publicKey, signature: opensslSign(preimageHex, privateKey) }];
+    tx.signature = [envelope(preimageHex, signer)];
     return { tx, preimageHex, txid: txid(tx) };
 }
 
-/** A second officer's detached signature over the same preimage, and the pending-store id of the unsigned call. */
-function cosigned(call: { tx: Transaction; preimageHex: string; txid: string }, cosigner: { privateKey: string; publicKey: string }): { tx: Transaction; preimageHex: string; txid: string; cosignature: { publickey: string; signature: string }; pendingTxId: string } {
+/** A second signer's detached signature over the same preimage, and the pending-store id of the unsigned call. */
+function cosigned(call: { tx: Transaction; preimageHex: string; txid: string }, cosigner: Account): { tx: Transaction; preimageHex: string; txid: string; cosignature: TransactionSignature; pendingTxId: string } {
     return {
         ...call,
-        cosignature: { publickey: cosigner.publicKey, signature: opensslSign(call.preimageHex, cosigner.privateKey) },
+        cosignature: envelope(call.preimageHex, cosigner),
         pendingTxId: blake2b256(Buffer.from(call.preimageHex, 'hex')).toString('hex')
     };
 }
@@ -121,6 +172,8 @@ async function main(): Promise<void> {
     const recipient = accounts[1];
     const cid32 = 'ef'.repeat(32);
     const contract = contractAddress(CHAIN_ID, Buffer.from(cid32, 'hex'));
+    const deployedPath = 'dist/node/smart-contracts/governance/governance_v1.js';
+    const specCid32 = '11'.repeat(32);
 
     const encodingInput = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, u: undefined, big: 10n };
     const hashInput = 'streembit hashing vector';
@@ -140,7 +193,7 @@ async function main(): Promise<void> {
         salt: createSalt('wallet-vectors transfer'),
         fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
         signature: []
-    } as unknown as Transaction, sender.privateKey, sender.publicKey);
+    } as unknown as Transaction, sender);
 
     const contractCall = cosigned(signedTransaction({
         version: VERSION,
@@ -161,15 +214,19 @@ async function main(): Promise<void> {
         sandboxHash: 'cd'.repeat(32),
         cid: contract,
         location: ContractLocation.FS
-    } as unknown as Transaction, sender.privateKey, sender.publicKey), recipient);
+    } as unknown as Transaction, sender), recipient);
 
     const vectors = {
         generatedBy: { repository: pkg.name, version: pkg.version, generatedAt: new Date().toISOString() },
         chainId: CHAIN_ID,
         version: VERSION,
         mnemonic: TEST_MNEMONIC,
+        refusedMnemonic: REFUSED_MNEMONIC,
+        seed: seed.toString('hex'),
         accounts,
         contractAddress: { cid32, address: contract },
+        deployedContractAddress: { filePath: deployedPath, address: deployedContractAddress(deployedPath, sender.publicKey, CHAIN_ID) },
+        idContractAddress: { cid32: specCid32, address: contractAddress(CHAIN_ID, Buffer.from(specCid32, 'hex')) },
         encoding: { input: { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: '10n' }, note: 'input.big is the BigInt 10n and input.u is undefined in the encoder call', json: encodeDeterministicJSON(encodingInput, { asString: true }) },
         hashes: {
             input: hashInput,
@@ -180,14 +237,14 @@ async function main(): Promise<void> {
             doubleSha256: sha256(sha256(hashBytes)).toString('hex')
         },
         salt: { input: 'wallet-vectors salt', salt: createSalt('wallet-vectors salt') },
-        signature: { dataHex: signatureDataHex, privateKey: sender.privateKey, publicKey: sender.publicKey, signature: opensslSign(signatureDataHex, sender.privateKey) },
+        signature: { dataHex: signatureDataHex, privateKey: sender.privateKey, mldsaSeed: sender.mldsaSeed, publicKey: sender.publicKey, signature: envelope(signatureDataHex, sender).signature },
         transfer,
         contractCall,
         walletFile: {
             password: TEST_PASSWORD,
             mnemonic: TEST_MNEMONIC,
             payload: encryptPayload(JSON.stringify({ mnemonic: TEST_MNEMONIC }), TEST_PASSWORD),
-            keyPayload: encryptPayload(JSON.stringify({ privateKey: sender.privateKey }), TEST_PASSWORD)
+            refusedPayload: encryptPayload(JSON.stringify({ mnemonic: REFUSED_MNEMONIC }), TEST_PASSWORD)
         }
     };
 

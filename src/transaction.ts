@@ -10,6 +10,14 @@
  * header names, so no transaction carries one.
  * txid: Blake2b-256 over chainId || timestamp || payload || JSON(signature) || salt || sequence.
  *
+ * A signature is the envelope { publickey, scheme, signature } of the hybrid scheme, built with its fields in that
+ * order: the txid hashes the signature list as written, and a received transaction has its fields in that
+ * alphabetical order, so the builder and the receiver compute the same txid.
+ * A signed transaction has one form and so one txid: an envelope has exactly these three fields, and several
+ * envelopes are in ascending order of publickey[0], then publickey[1], compared as the written text. The functions
+ * here write that order, whatever the order of the signers or of the collected signatures, and
+ * validateTransactionSignatures rejects an envelope with another field and envelopes in another order.
+ *
  * Multisig: getTxSignatures produces the detached signatures of several signers over the same preimage,
  * combineTxWithSigs puts collected signatures into the unsigned transaction, validateTransactionSignatures
  * applies the node's signature rules, pendingTxId is the identity of a transaction waiting for signatures.
@@ -20,12 +28,12 @@
 
 import type { Decimal } from 'decimal.js';
 import { Dec } from './decimal';
-import { TxType, AssetId, SBRIT_FEE_AMOUNT, ContractLocation, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
+import { TxType, AssetId, SBRIT_FEE_AMOUNT, ContractLocation, MAX_ALLOWED_SIGNATURES, SCHEME_SECP256K1_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction, TransferTransaction, ContractCallTransaction, BootstrapCallTx, TransactionSignature } from 'streembit-bc-types';
 import { encodeDeterministicJSON, bytesToHex, concat, utf8ToBytes, hexToBytes, randomBytes } from './encoding';
 import { blake2b256, createSalt } from './hashing';
 import { publicKeyOwnsAddress } from './address';
-import { verify } from './signing';
+import { verifyEnvelope } from './signing';
 import type { Signer } from './signing';
 
 
@@ -240,14 +248,26 @@ export function buildBootstrapCallTx(p: ContractCallParams): BootstrapCallTx {
     return { ...call, type: TxType.BOOTSTRAP_CALL, fee: null };
 }
 
-/** Detached signatures of the signers over the transaction's signing preimage. */
+/** The fields of a signature envelope; an envelope with any other field is rejected */
+const ENVELOPE_FIELDS: readonly string[] = ['publickey', 'scheme', 'signature'];
+
+/** The order of the envelopes of a transaction: by publickey[0], then publickey[1], as plain comparison of the written text */
+function compareEnvelopes(a: TransactionSignature, b: TransactionSignature): number {
+    for (let i = 0; i < 2; i++) {
+        if (a.publickey[i] < b.publickey[i]) return -1;
+        if (a.publickey[i] > b.publickey[i]) return 1;
+    }
+    return 0;
+}
+
+/** Detached signatures of the signers over the transaction's signing preimage, in the order of the envelopes of a transaction, not of the signers given. */
 export async function getTxSignatures(tx: Transaction, signers: Signer[]): Promise<TransactionSignature[]> {
     const dataHex = serializeForSigning(tx);
     const signatures: TransactionSignature[] = [];
     for (const signer of signers) {
-        signatures.push({ publickey: signer.publicKey, signature: await signer.sign(dataHex) });
+        signatures.push({ publickey: signer.publicKey, scheme: SCHEME_SECP256K1_MLDSA65, signature: await signer.sign(dataHex) });
     }
-    return signatures;
+    return signatures.sort(compareEnvelopes);
 }
 
 /** Sign the transaction with the signers and set tx.signature. As the node's creators, refuses when no signer controls tx.from. */
@@ -262,12 +282,17 @@ export async function signTransaction<T extends Transaction>(tx: T, signers: Sig
     return tx;
 }
 
-/** The node's ownership rule: at least one signature's public key controls tx.from. False when there are no signatures. */
+/** The node's ownership rule: at least one envelope controls tx.from, the address computed from its scheme and public key. False when there are no signatures. */
 export function validateTransactionAddressOwnership(tx: Transaction): boolean {
     if (!tx.signature || !Array.isArray(tx.signature) || tx.signature.length === 0) {
         return false;
     }
-    return tx.signature.some(sig => publicKeyOwnsAddress(tx.from, sig.publickey));
+    return tx.signature.some(sig => sig && sig.scheme === SCHEME_SECP256K1_MLDSA65 && publicKeyOwnsAddress(tx.from, sig.publickey));
+}
+
+/** True when the value is a list of exactly two non-empty strings, the form of an envelope's publickey and signature. */
+function isPair(value: unknown): value is string[] {
+    return Array.isArray(value) && value.length === 2 && value.every(entry => typeof entry === 'string' && entry.length > 0);
 }
 
 /** Put collected signatures into an unsigned contract call or bootstrap call. */
@@ -306,17 +331,25 @@ export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapC
         throw new Error('Invalid or missing location');
     }
     for (const parsedSig of signatures) {
-        if (!parsedSig.publickey || typeof parsedSig.publickey !== 'string') {
+        if (!parsedSig || !isPair(parsedSig.publickey)) {
             throw new Error('Invalid signature: missing or invalid publickey');
         }
-        if (!parsedSig.signature || typeof parsedSig.signature !== 'string') {
+        if (!parsedSig.scheme || typeof parsedSig.scheme !== 'string') {
+            throw new Error('Invalid signature: missing or invalid scheme');
+        }
+        if (!isPair(parsedSig.signature)) {
             throw new Error('Invalid signature: missing or invalid signature');
         }
     }
-    return { ...tx, signature: signatures };
+    // Each envelope is written with exactly the fields publickey, scheme, signature in that order, and the envelopes in their one order, as the txid needs it
+    return { ...tx, signature: signatures.map(sig => ({ publickey: sig.publickey, scheme: sig.scheme, signature: sig.signature })).sort(compareEnvelopes) };
 }
 
-/** The node's signature rules: non-empty, at most MAX_ALLOWED_SIGNATURES, unique public keys, every signature verifies over the preimage. */
+/**
+ * The node's signature rules: non-empty, at most MAX_ALLOWED_SIGNATURES, every envelope has exactly the fields publickey, scheme and
+ * signature, unique public keys, the envelopes in ascending order of their public keys, every envelope has the scheme
+ * secp256k1+ml-dsa-65 and verifies over the preimage.
+ */
 export function validateTransactionSignatures(tx: Transaction): SignatureValidationResult {
     if (!tx.signature || !Array.isArray(tx.signature)) {
         return { valid: false, error: 'Missing or invalid signature array' };
@@ -330,19 +363,30 @@ export function validateTransactionSignatures(tx: Transaction): SignatureValidat
     const seenPublicKeys = new Set<string>();
     for (let i = 0; i < tx.signature.length; i++) {
         const sig = tx.signature[i];
-        if (!sig.publickey || !sig.signature) {
+        if (!sig || !isPair(sig.publickey) || !isPair(sig.signature)) {
             return { valid: false, error: `Signature ${i}: Missing publickey or signature` };
         }
-        if (seenPublicKeys.has(sig.publickey)) {
-            return { valid: false, error: `Duplicate signature: publickey ${sig.publickey} appears multiple times` };
+        const unexpected = Object.keys(sig).find(field => !ENVELOPE_FIELDS.includes(field));
+        if (unexpected !== undefined) {
+            return { valid: false, error: `Signature ${i}: Unexpected field ${unexpected}; a signature has the fields publickey, scheme and signature only` };
         }
-        seenPublicKeys.add(sig.publickey);
+        // Two envelopes are from the same signer when their publickey lists are equal
+        const signerKey = JSON.stringify(sig.publickey);
+        if (seenPublicKeys.has(signerKey)) {
+            return { valid: false, error: `Duplicate signature: publickey ${sig.publickey[0]} appears multiple times` };
+        }
+        seenPublicKeys.add(signerKey);
+    }
+    for (let i = 1; i < tx.signature.length; i++) {
+        if (compareEnvelopes(tx.signature[i - 1], tx.signature[i]) > 0) {
+            return { valid: false, error: `Signature ${i}: Signatures must be in ascending order of their public keys` };
+        }
     }
     const dataHex = serializeForSigning(tx);
     for (let i = 0; i < tx.signature.length; i++) {
         const sig = tx.signature[i];
-        if (!verify(dataHex, sig.signature, sig.publickey)) {
-            return { valid: false, error: `Signature ${i}: Invalid signature for publickey ${sig.publickey}` };
+        if (!verifyEnvelope(dataHex, sig)) {
+            return { valid: false, error: `Signature ${i}: Invalid signature for publickey ${sig.publickey[0]}` };
         }
     }
     return { valid: true };

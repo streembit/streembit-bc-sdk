@@ -461,3 +461,78 @@ describe('Faucet request', () => {
         await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The node API at ${nodeUrl}: `) && /"txid"/.test(err.message));
     });
 });
+
+describe('Multisig requests of the node', () => {
+    const SCHEME = 'secp256k1+ml-dsa-65';
+    // An ML-DSA key whose Base64 text holds '+', '/' and the '=' padding, the characters a query string must escape
+    const SIGNER = ['02' + 'ab'.repeat(32), Buffer.alloc(1952, Buffer.from([0xfb, 0xff, 0xbf])).toString('base64')];
+    const ENVELOPE = { publickey: SIGNER, scheme: SCHEME, signature: ['3044' + 'cd'.repeat(68), Buffer.alloc(3309, 0xcd).toString('base64')] };
+    const RECORD = {
+        id: 'e'.repeat(64),
+        unsignedTx: { type: 'contract_call', from: ACCOUNT, to: CONTRACT, method: 'addKey', data: '7b7d', sequence: 4, timestamp: 1760000000000 },
+        contract: CONTRACT,
+        method: 'addKey',
+        thresholdM: 2,
+        authorizedSigners: [{ publickey: SIGNER, scheme: SCHEME }],
+        signatures: [{ ...ENVELOPE, receivedAt: 1760000000500 }],
+        status: 'pending',
+        createdAt: 1760000000100,
+        expiresAt: 1760003600000
+    };
+    let node: Server;
+    /** The record the node server answers with */
+    let answer: unknown = RECORD;
+    const hits: string[] = [];
+
+    before(async () => {
+        node = createServer((req, res) => {
+            hits.push(`${req.method} ${req.url}`);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ records: [answer] }));
+        });
+        await new Promise<void>(resolve => node.listen(0, '127.0.0.1', resolve));
+        const address = node.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        api.configureApi(`http://127.0.0.1:${address.port}`);
+    });
+
+    after(async () => {
+        await new Promise<void>(resolve => node.close(() => resolve()));
+    });
+
+    it('writes the public key as two signer values in the list order, and reads the records in the envelope forms', async () => {
+        assert.equal(SIGNER[1].length, 2604);
+        assert.ok(SIGNER[1].includes('+') && SIGNER[1].includes('/') && SIGNER[1].endsWith('='));
+        answer = RECORD;
+        hits.length = 0;
+        const records = await api.fetchMultisigRequests(SIGNER, 'pending');
+        assert.equal(hits.length, 1);
+        const url = new URL(hits[0].replace(/^GET /, ''), 'http://node');
+        assert.equal(url.pathname, '/api/v1/multisig');
+        assert.deepEqual(url.searchParams.getAll('signer'), SIGNER, 'the two values arrive as a two-entry list, unchanged');
+        assert.equal(url.searchParams.get('status'), 'pending');
+        // this key is all '+' and '/', each three characters when escaped: the longest address a key can give
+        assert.ok(hits[0].length < 8192, 'the longest address stays far below the 16,384 characters the node accepts');
+        assert.equal(records.length, 1);
+        assert.deepEqual(records[0].authorizedSigners, [{ publickey: SIGNER, scheme: SCHEME }]);
+        assert.deepEqual(records[0].signatures, [{ ...ENVELOPE, receivedAt: 1760000000500 }]);
+
+        hits.length = 0;
+        await api.fetchMultisigRequests(SIGNER);
+        assert.deepEqual(new URL(hits[0].replace(/^GET /, ''), 'http://node').searchParams.getAll('signer'), SIGNER);
+        assert.ok(!hits[0].includes('status='));
+    });
+
+    it('reports a record whose keys or signatures are not in the envelope forms', async () => {
+        answer = { ...RECORD, authorizedSigners: [SIGNER[0]] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /authorised signer that is not an object/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ publickey: SIGNER[0], scheme: SCHEME }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "publickey" list/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ publickey: SIGNER }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /"scheme"/.test(err.message));
+        answer = { ...RECORD, signatures: [{ publickey: SIGNER[0], signature: ENVELOPE.signature[0], receivedAt: 1 }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "publickey" list/.test(err.message));
+        answer = { ...RECORD, signatures: [{ ...ENVELOPE, signature: [ENVELOPE.signature[0]], receivedAt: 1 }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "signature" list/.test(err.message));
+    });
+});

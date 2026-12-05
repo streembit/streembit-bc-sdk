@@ -4,7 +4,7 @@
 
 Streembit is a blockchain with the native asset SBRIT. To use it, a program has to do two things: create and sign transactions exactly as the Streembit node expects them, and talk to the network to read balances and history and to send the signed transactions. This package does both, so a wallet or an application does not have to implement either.
 
-The first part, `streembit-bc-sdk`, is the wallet core: it creates the recovery phrase and the keys, derives addresses, builds transfers and contract calls, signs them, computes transaction ids and keeps the keys in an encrypted wallet file. The second part, `streembit-bc-sdk/api`, is the network client: it reads the chain from a read mirror and submits signed transactions to the Accountable Node. The network client sends signed transactions and signatures only; keys and recovery phrases are never sent.
+The first part, `streembit-bc-sdk`, is the wallet core: it creates the recovery phrase and the keys, derives addresses, builds transfers and contract calls, signs them, computes transaction ids and keeps the keys in an encrypted wallet file. Every signature is a hybrid of two: an ECDSA secp256k1 signature and an ML-DSA-65 signature (FIPS 204), scheme `secp256k1+ml-dsa-65`, and both must verify. The second part, `streembit-bc-sdk/api`, is the network client: it reads the chain from a read mirror and submits signed transactions to the Accountable Node. The network client sends signed transactions and signatures only; keys and recovery phrases are never sent.
 
 The Streembit node uses this same package to check what wallets produce, so what a wallet signs and what the node verifies come from one implementation. You need this package if you build a wallet, a service that sends or receives SBRIT, or any program that reads the chain. The command line wallet `streembit-bc-cli` is built on it and serves as a working example.
 
@@ -19,10 +19,6 @@ wallet and the desktop wallet.
   block hash and creator block signature that the node and the read mirror verify.
 - `streembit-bc-sdk/api`: the client of a read mirror's public HTTP API, for every read, and of the Accountable Node's, for the submission of signed transactions and the collection of multisig signatures.
 
-Pure JavaScript only (`@noble/curves`, `@noble/hashes`, `@scure/bip32`, `@scure/bip39`, `decimal.js` and
-Web Crypto), no native modules and no WebAssembly. Every function carries the name of the node function it
-replaces and behaves as that function does. The same code runs in Node 26 or later, in a browser bundle and
-in NW.js.
 Types and protocol constants come from `streembit-bc-types`; nothing is redeclared here.
 
 ## Installation
@@ -31,8 +27,9 @@ Types and protocol constants come from `streembit-bc-types`; nothing is redeclar
 npm install streembit-bc-sdk
 ```
 
-Node 26 or later is required, as in the other Streembit projects. The technical floor is Node 22.12: the
-noble and scure packages are ECMAScript modules and are required from CommonJS.
+Node 26 or later is required, as in the other Streembit projects: the ML-DSA half of the signature uses
+Node's built-in `node:crypto`, and the noble and scure packages are ECMAScript modules required from
+CommonJS. The package runs in Node.js, in the CLI and in the NW.js desktop wallet; it does not run in a browser.
 
 ## Usage
 
@@ -44,7 +41,7 @@ import { configureApi, configureReadApi, fetchStatus, fetchAccount, submitWithSe
 // Keys: derive the seed once per session, then accounts from it.
 const mnemonic = generateMnemonic();
 const seed = seedFromMnemonic(mnemonic);
-const account = deriveFromSeed(seed, 0, 0);          // { path, privateKey, publicKey, address }
+const account = deriveFromSeed(seed, 0, 0);          // { path, mldsaPath, privateKey, mldsaSeed, publicKey: [secp256k1, ML-DSA], address }
 
 // Wallet file (wallet.json version 1), stored wherever the wallet decides.
 const file = await createWalletFile(mnemonic, 'Correct-Horse#2026', { network: 'devnet' });
@@ -55,7 +52,7 @@ configureReadApi('https://mirror.example.org');      // required: every read goe
 configureApi('https://node.example.org');            // required: the signed transaction goes here
 const status = await fetchStatus();
 const info = await fetchAccount(account.address);
-const signer = new SoftwareSigner(account.privateKey);
+const signer = new SoftwareSigner(account.privateKey, account.mldsaSeed);
 // Builds and signs with the given sequence; signTransaction refuses a signer that does not control tx.from
 const signed = async (sequence: number) => txToString(await signTransaction(buildTransferTx({ chainId: status.chainId, version: status.version, from: account.address, to: 'S...', amount: '1.5', asset: AssetId.SBRIT, sequence }), [signer]));
 // Submits; when the mirror was behind and the node names another sequence, signs and submits once more with it
@@ -114,7 +111,8 @@ signatures and submits the transaction when the threshold is reached. The reques
 not on the chain, so all five calls go to the node address. `createMultisigRequest(unsignedTx, signature)`
 parks the unsigned call with its sender's own signature (`getTxSignatures`); a sender has one open request and
 it expires one hour after the transaction's timestamp. `fetchMultisigRequests(signer, status)` lists the
-requests in which the public key is an authorised signer, `fetchMultisigRequest(id)` reads one.
+requests in which the public key is an authorised signer; `signer` is the public key list, sent as two
+`signer` values in the list's order. `fetchMultisigRequest(id)` reads one.
 `sendMultisigSignature(id, signature)` uploads a signer's signature over the request's `unsignedTx`. The
 answers of the create and the signature call carry `submission` when the threshold was reached: `submitted`
 with the transaction id, `stale` (the sender's sequence moved, request again) or `failed`, which
@@ -124,17 +122,18 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 
 | Module | Content |
 |---|---|
-| `encoding` | deterministic JSON, hex, base64, UTF-8, concat, random bytes |
+| `encoding` | deterministic JSON, hex, base64, UTF-8, concat, random bytes; `hexToBytes` accepts lower-case hex only and `base64ToBytes` only the text `bytesToBase64` writes |
 | `hashing` | Blake2b-256, SHA-256, RIPEMD-160, HASH160, double SHA-256, transaction salt |
-| `base58` | Base58 and Base58Check |
-| `address` | user and contract addresses, validation, `publicKeyOwnsAddress` |
-| `keys` | BIP39 mnemonic, BIP32 derivation on `m/44'/19640701'/<account>'/0/<index>` |
-| `signing` | ECDSA secp256k1 over SHA-256, DER, `Signer` and `SoftwareSigner` |
+| `base58` | Base58 and Base58Check with one or two version bytes |
+| `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
+| `keys` | BIP39 mnemonic of 24 words (12 words are refused), BIP32 derivation: the secp256k1 key on `m/44'/19640701'/<account>'/0/<index>`, the ML-DSA seed on `m/44'/19640701'/<account>'/1'/<index>'` |
+| `signing` | the hybrid scheme `secp256k1+ml-dsa-65`: ECDSA secp256k1 over SHA-256 (DER, low-S) and ML-DSA-65 with the context string `streembit`; `sign`, `verify`, `verifyEnvelope`, `Signer` and `SoftwareSigner` |
+| `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file: the private key as 128 hex characters, the secp256k1 private key followed by the ML-DSA seed (`encodePrivateKey`, `decodePrivateKey`), and the public key as 2,648 Base64 characters, the secp256k1 key followed by the ML-DSA key (`encodePublicKey`, `decodePublicKey`); `joinPublicKey`, the public key as a field of a contract statement; `samePublicKey`, the comparison of two stored keys |
 | `transaction` | transfer and contract call builders, `serializeForSigning`, `computeTxId`, `validateAmount`; multisig: `getTxSignatures`, `signTransaction`, `combineTxWithSigs`, `validateTransactionSignatures`, `validateTransactionAddressOwnership`, `pendingTxId` |
 | `block` | the block hash, the creator's block signature and its verification, the attestation hash |
-| `statement` | signed off-chain contract statements: the canonical string, signing and verification, the sale acceptance |
+| `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance |
 | `metadata` | the wallet file's record of handed-out addresses and labels |
-| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; two sealed payloads, `{mnemonic}` (`createWalletFile`, `openWalletFile`) and `{privateKey}` for an officer's recorded key (`createKeyFile`, `openKeyFile`); `metadata.kind` says which |
+| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`) |
 | `api` | the API client of the read mirror and the Accountable Node (separate entry point) |
 
 The wallet file carries its scrypt parameters, so a file written with any parameter set opens with any
@@ -153,8 +152,11 @@ npm run vectors      # rewrites tests/wallet-vectors.json
 ```
 
 `tests/wallet-vectors.json` holds the values the core must reproduce. `scripts/vectors.ts` writes them
-from implementations that share no code with `src/`: bip39, bip32 and tiny-secp256k1 for keys, OpenSSL
-through `node:crypto` for SHA-256, RIPEMD-160, ECDSA, scrypt and AES-256-GCM, and blakejs for Blake2b.
+from implementations that share no code with `src/`: bip39, bip32 and tiny-secp256k1 for the secp256k1 keys,
+the ML-DSA seeds and the ECDSA signatures (low-S), `@noble/post-quantum` for the ML-DSA public keys and
+signatures, OpenSSL through `node:crypto` for SHA-256, RIPEMD-160, scrypt and AES-256-GCM, and blakejs for
+Blake2b. `@noble/post-quantum` is a development dependency only. An ML-DSA signature is randomised, so the
+tests verify signatures across the two implementations and do not compare them.
 Regenerate after a protocol change to addresses, the signing preimage, the
 txid or the wallet file, review the diff, and update `src/` until `npm test` passes again. Never change
 `src/` to match a wrong vector or a vector to match `src/`.

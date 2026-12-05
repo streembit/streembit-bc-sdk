@@ -4,8 +4,8 @@
  */
 
 export interface WalletMetadata {
-    /** what the sealed payload holds; written by createWalletFile and createKeyFile, never read by the node */
-    kind?: 'mnemonic' | 'key';
+    /** what the sealed payload holds; written by createWalletFile, never read by the node */
+    kind?: 'mnemonic';
     lastUsedAccount?: number;
     /** highest address index handed out, per account index */
     lastUsedAddress?: { [accountIndex: number]: number };

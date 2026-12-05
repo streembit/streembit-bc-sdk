@@ -5,7 +5,8 @@
  * set attestation. The creator approval is excluded, so the hash is fixed before the block is signed.
  * Creator signature preimage: chainId (u32 LE) || timestamp (u64 LE) || concatenated txids || total value
  * || creatorId || parentHash (32 bytes) || attestation hash (32 bytes); the creator signs Blake2b-256 of it
- * with the SDK's sign(), so the signature is DER over SHA-256 of that hash.
+ * with the SDK's sign(): both components of the hybrid signature sign that 32-byte hash, ECDSA over SHA-256 of it
+ * and ML-DSA over the hash bytes themselves. The creator approval is the signature envelope with the creator's id.
  * Attestation hash: Blake2b-256 of the deterministic JSON of the header's set attestation, signature included,
  * so the creator's signature covers the validator's verdicts and signature.
  * Total value: the sum of the non-zero transaction amounts as a decimal string, "0" when there is none.
@@ -14,11 +15,12 @@
  * the validator signs is the node's, built from the SDK primitives.
  */
 
+import { SCHEME_SECP256K1_MLDSA65 } from 'streembit-bc-types';
 import type { Block, BlockHeader, CreatorApproval, SetAttestation, Transaction } from 'streembit-bc-types';
 import { Dec } from './decimal';
 import { encodeDeterministicJSON, bytesToHex, hexToBytes, concat, utf8ToBytes, encodeU32LE, encodeU64LE } from './encoding';
 import { blake2b256 } from './hashing';
-import { sign, verify } from './signing';
+import { sign, verifyEnvelope } from './signing';
 import { computeTxId } from './transaction';
 
 function getTotalValueFromTransactions(transactions: Transaction[]): string {
@@ -76,19 +78,19 @@ function creatorSignatureHashHex(block: Block, creatorId: string): string {
     return bytesToHex(blake2b256(createCreatorSignaturePreimage(h.chainId, h.timestamp, block.transactions, creatorId, h.parentHash, h.attestation)));
 }
 
-/** A copy of the block with the creator approval set: creatorId, the creator's public key and its signature. */
-export function signBlockAsCreator(block: Block, creatorId: string, publicKey: string, privateKey: string): Block {
-    const signature = sign(creatorSignatureHashHex(block, creatorId), privateKey);
-    const creatorApproval: CreatorApproval = { creatorId, creatorPubKey: publicKey, signature };
+/** A copy of the block with the creator approval set: creatorId and the creator's signature envelope (public key list, scheme, signature list). */
+export function signBlockAsCreator(block: Block, creatorId: string, publicKey: string[], privateKey: string, mldsaSeed: string): Block {
+    const signature = sign(creatorSignatureHashHex(block, creatorId), privateKey, mldsaSeed);
+    const creatorApproval: CreatorApproval = { creatorId, publickey: publicKey, scheme: SCHEME_SECP256K1_MLDSA65, signature };
     const header: BlockHeader = { ...block.header, creatorApproval };
     return { header, transactions: block.transactions };
 }
 
-/** True when the creator approval's signature verifies with its own creatorPubKey over the block's preimage. */
+/** True when the creator approval's envelope verifies with its own public key over the block's preimage. */
 export function verifyCreatorSignature(block: Block): boolean {
     const approval = block.header.creatorApproval;
-    if (!approval || !approval.signature || !approval.creatorPubKey) {
+    if (!approval || !approval.signature || !approval.publickey) {
         return false;
     }
-    return verify(creatorSignatureHashHex(block, approval.creatorId), approval.signature, approval.creatorPubKey);
+    return verifyEnvelope(creatorSignatureHashHex(block, approval.creatorId), approval);
 }

@@ -104,8 +104,9 @@ export function bytesToHex(bytes: Uint8Array): string {
     return out;
 }
 
+/** Lowercase hex only, the form bytesToHex writes; upper-case hex is refused, so bytes have one spelling. */
 export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
-    if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
         throw new Error('Invalid hex string');
     }
     const bytes = new Uint8Array(hex.length / 2);
@@ -143,11 +144,23 @@ export function bytesToBase64(bytes: Uint8Array): string {
     return btoa(binary);
 }
 
+/** Only the form bytesToBase64 writes; any other spelling of the same bytes is refused, so bytes have one spelling. */
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-    const binary = atob(b64);
+    if (typeof b64 !== 'string') {
+        throw new Error('Invalid Base64 string');
+    }
+    let binary: string;
+    try {
+        binary = atob(b64);
+    } catch {
+        throw new Error('Invalid Base64 string');
+    }
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
         bytes[i] = binary.charCodeAt(i);
+    }
+    if (bytesToBase64(bytes) !== b64) {
+        throw new Error('Invalid Base64 string');
     }
     return bytes;
 }
