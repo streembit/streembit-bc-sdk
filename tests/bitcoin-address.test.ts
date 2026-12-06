@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { bech32 } from '@scure/base';
-import { isBitcoinAddress, createUserAddress, generateKeyPair } from '../src/index';
+import { isBitcoinAddress, createUserAddress, createKeyPair } from '../src/index';
 
 describe('isBitcoinAddress', () => {
     it('accepts the mainnet legacy forms', () => {
@@ -42,7 +42,7 @@ describe('isBitcoinAddress', () => {
         assert.equal(isBitcoinAddress('bc1qW508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'mainnet'), false);   // mixed case
         assert.equal(isBitcoinAddress('', 'mainnet'), false);
         assert.equal(isBitcoinAddress('not an address', 'mainnet'), false);
-        assert.equal(isBitcoinAddress(createUserAddress(generateKeyPair().publicKey), 'mainnet'), false);   // an SBRIT address
+        assert.equal(isBitcoinAddress(createUserAddress(createKeyPair('secp256k1')), 'mainnet'), false);   // an SBRIT address
         assert.equal(isBitcoinAddress('1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2', 'unknown' as never), false);
     });
 });

@@ -69,10 +69,10 @@
  *                                                       parks an unsigned contract call with its sender's own
  *                                                       signature; one open request per sender, it expires one
  *                                                       hour after the transaction's timestamp
- *   GET  /api/v1/multisig?signer=<secp256k1 key>&signer=<ML-DSA key>&status=   -> { records: PendingMultisigTx[] }
+ *   GET  /api/v1/multisig?signer=<public key string>[&status=<status>]   -> { records: PendingMultisigTx[] }
  *                                                       the requests in which the key is an authorised signer; the
- *                                                       public key is written as two signer values, one per entry
- *                                                       of its publickey list, in the list's order
+ *                                                       public key is written as its public key string
+ *                                                       (encodePublicKey), which carries its scheme
  *   GET  /api/v1/multisig/:id                           -> { record }; 404 when unknown
  *   POST /api/v1/multisig/:id/signatures  (body: { signature }) -> { record, submission? }
  *   POST /api/v1/multisig/:id/submit  (body: {})        -> { record, submission }
@@ -103,8 +103,9 @@
  */
 
 import { ErrorCode } from 'streembit-bc-types';
-import type { StateDiffRole, ContractCallTransaction, TransactionSignature, SignerPublicKey, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
+import type { StateDiffRole, ContractCallTransaction, TransactionSignature, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from './encoding';
+import { encodePublicKey } from './utility';
 
 
 const ENDPOINTS = {
@@ -117,7 +118,7 @@ const ENDPOINTS = {
     cell: (key: string) => `/api/v1/cell?key=${encodeURIComponent(key)}`,
     submit: () => '/api/v1/transactions',
     faucet: () => '/api/v1/faucet',
-    multisig: (signer?: string[], status?: string) => `/api/v1/multisig${signer ? `?${signer.map(entry => `signer=${encodeURIComponent(entry)}`).join('&')}${status ? `&status=${encodeURIComponent(status)}` : ''}` : ''}`,
+    multisig: (signer?: string, status?: string) => `/api/v1/multisig${signer ? `?signer=${encodeURIComponent(signer)}${status ? `&status=${encodeURIComponent(status)}` : ''}` : ''}`,
     multisigRequest: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}`,
     multisigSignatures: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}/signatures`,
     multisigSubmit: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}/submit`,
@@ -682,13 +683,34 @@ export async function requestFaucet(address: string): Promise<FaucetResult> {
 const MULTISIG_STATUSES: readonly string[] = ['pending', 'submitted', 'expired', 'stale'] satisfies PendingMultisigStatus[];
 const MULTISIG_SUBMISSION_STATUSES: readonly string[] = ['submitted', 'stale', 'failed'] satisfies MultisigSubmission['status'][];
 
-/** A list of exactly two strings, the form of an envelope's publickey and signature */
-function expectPair(body: Record<string, unknown>, field: string, where: string): string[] {
+/** A list of one or more strings, the form of an envelope's publickey and signature, whatever the scheme */
+function expectEntries(body: Record<string, unknown>, field: string, where: string): string[] {
     const value = body[field];
-    if (!Array.isArray(value) || value.length !== 2 || !value.every(entry => typeof entry === 'string')) {
-        throw new ApiError(`The response for ${where} has no two-entry "${field}" list`);
+    if (!Array.isArray(value) || value.length === 0 || !value.every(entry => typeof entry === 'string')) {
+        throw new ApiError(`The response for ${where} has no "${field}" list of strings`);
     }
     return value as string[];
+}
+
+/** One of the values a field may have */
+function expectOneOf<T extends string>(body: Record<string, unknown>, field: string, values: readonly T[], where: string): T {
+    const value = expectString(body, field, where);
+    if (!(values as readonly string[]).includes(value)) {
+        throw new ApiError(`The response for ${where} has the unknown "${field}" value "${value}"`);
+    }
+    return value as T;
+}
+
+const KEY_SOURCES = ['key', 'location'] as const satisfies readonly PublicKeySource[];
+const SIGNATURE_SOURCES = ['signature', 'hash'] as const satisfies readonly SignatureSource[];
+
+/** A public key as the node writes it: keysource, publickey, scheme */
+function signerPublicKeyOf(item: Record<string, unknown>, where: string): SignerPublicKey {
+    return {
+        keysource: expectOneOf(item, 'keysource', KEY_SOURCES, where),
+        publickey: expectEntries(item, 'publickey', where),
+        scheme: expectString(item, 'scheme', where) as SignatureScheme
+    };
 }
 
 /** One request waiting for signatures, as the node's multisig routes answer it; the unsigned transaction is kept as it came, its bytes are what the signers sign */
@@ -707,12 +729,17 @@ function multisigRecordOf(value: unknown): PendingMultisigTx {
     if (!Array.isArray(signers)) throw new ApiError('The response for multisig record has no "authorizedSigners" list');
     const authorizedSigners: SignerPublicKey[] = signers.map(item => {
         if (!isRecord(item)) throw new ApiError('The multisig response holds an authorised signer that is not an object');
-        return { publickey: expectPair(item, 'publickey', 'multisig record authorizedSigners'), scheme: expectString(item, 'scheme', 'multisig record authorizedSigners') };
+        return signerPublicKeyOf(item, 'multisig record authorizedSigners');
     });
     if (!Array.isArray(value.signatures)) throw new ApiError('The response for multisig record has no "signatures" list');
     const signatures: PendingMultisigSignature[] = value.signatures.map(item => {
         if (!isRecord(item)) throw new ApiError('The multisig response holds a signature that is not an object');
-        return { publickey: expectPair(item, 'publickey', 'multisig record signatures'), scheme: expectString(item, 'scheme', 'multisig record signatures'), signature: expectPair(item, 'signature', 'multisig record signatures'), receivedAt: expectNumber(item, 'receivedAt', 'multisig record signatures') };
+        return {
+            ...signerPublicKeyOf(item, 'multisig record signatures'),
+            signature: expectEntries(item, 'signature', 'multisig record signatures'),
+            signaturesource: expectOneOf(item, 'signaturesource', SIGNATURE_SOURCES, 'multisig record signatures'),
+            receivedAt: expectNumber(item, 'receivedAt', 'multisig record signatures')
+        };
     });
     return {
         id: expectString(value, 'id', 'multisig record'),
@@ -763,11 +790,11 @@ export function createMultisigRequest(unsignedTx: ContractCallTransaction, signa
 
 /**
  * The requests in which the public key is an authorised signer, oldest first. From the node address: the requests exist there alone.
- * @param signer The public key list: the secp256k1 key (66 hex characters) and the ML-DSA key (Base64), as the node records its signers; sent as two signer values
+ * @param signer The public key, as the node records its signers; sent as its public key string (encodePublicKey), which carries its scheme. Throws when the key is not carried itself or not well formed
  * @param status Only the requests of this status; all when left out
  */
-export function fetchMultisigRequests(signer: string[], status?: PendingMultisigStatus): Promise<PendingMultisigTx[]> {
-    return request('node', ENDPOINTS.multisig(signer, status), { method: 'GET' }, body => {
+export function fetchMultisigRequests(signer: SignerPublicKey, status?: PendingMultisigStatus): Promise<PendingMultisigTx[]> {
+    return request('node', ENDPOINTS.multisig(encodePublicKey(signer), status), { method: 'GET' }, body => {
         if (!isRecord(body) || !Array.isArray(body.records)) throw new ApiError('The multisig response has no "records" list');
         return body.records.map(multisigRecordOf);
     });

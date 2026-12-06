@@ -1,20 +1,18 @@
 /**
- * Key creation and HD derivation: BIP39 24-word English mnemonic, BIP32 derivation of the two secrets of an
- * address, the hybrid public key and the 'S' address.
+ * Key creation from a mnemonic: BIP39 24-word English mnemonic, its seed, and the key pair and address of an
+ * account and address index for a signature scheme.
  *
- * secp256k1 key: m/44'/19640701'/<account>'/0/<index>
- * ML-DSA seed:   m/44'/19640701'/<account>'/1'/<index>', the 32-byte private key of that node. The path is
- *                hardened at every level, so its value cannot be computed from the secp256k1 key of the same
- *                account, only from the mnemonic; it is never used as an elliptic-curve key.
- * Implemented with @scure/bip39 and @scure/bip32 (Uint8Array only, no native code).
+ * How the secret of a scheme is derived from the seed, its derivation path included, is the scheme's own rule in
+ * the crypto package streembit-bc-crypto (deriveSecret of the scheme's provider). The SDK gives the coin type,
+ * the account index and the address index. The mnemonic is handled with @scure/bip39.
  */
 
 import * as bip39 from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { HDKey } from '@scure/bip32';
-import { bytesToHex, bytesToBase64 } from './encoding';
+import { getCrypto } from 'streembit-bc-crypto';
+import type { SignatureScheme, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 import { createUserAddress } from './address';
-import { mldsaPublicKey } from './mldsa';
+import { keyPairOf } from './signing';
 
 /** Streembit coin type (unregistered; SLIP-44 registration is a prerequisite for device apps). */
 export const STREEMBIT_COIN_TYPE = 19640701;
@@ -23,25 +21,15 @@ export const STREEMBIT_COIN_TYPE = 19640701;
 const MNEMONIC_STRENGTH = 256;
 const MNEMONIC_WORDS = 24;
 
-export interface DerivedAccount {
-    /** path of the secp256k1 key */
-    path: string;
-    /** path of the ML-DSA seed */
-    mldsaPath: string;
-    /** secp256k1 private key, 64 hex chars */
-    privateKey: string;
-    /** ML-DSA-65 seed, 64 hex chars */
-    mldsaSeed: string;
-    /** [secp256k1 public key (66 hex chars, compressed), ML-DSA-65 public key (Base64)] */
-    publicKey: string[];
-    /** 'S' address */
+/** The key pair of an account and address index, with its address */
+export interface DerivedAccount extends TxSignParam {
+    /** user address of the public key */
     address: string;
 }
 
-export interface DerivedAddress {
-    path: string;
-    mldsaPath: string;
-    publicKey: string[];
+/** The public key of an account and address index, with its address; no secret */
+export interface DerivedAddress extends SignerPublicKey {
+    /** user address of the public key */
     address: string;
 }
 
@@ -49,18 +37,6 @@ function requireIndexes(accountIndex: number, addressIndex: number): void {
     if (!Number.isInteger(accountIndex) || accountIndex < 0 || !Number.isInteger(addressIndex) || addressIndex < 0) {
         throw new Error('Account and address indexes must be non-negative integers');
     }
-}
-
-/** BIP44 path of the secp256k1 key; change is always 0 (account model, no change addresses). */
-export function derivationPath(accountIndex: number, addressIndex: number): string {
-    requireIndexes(accountIndex, addressIndex);
-    return `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0/${addressIndex}`;
-}
-
-/** Path of the ML-DSA seed of the same address, hardened at every level. */
-export function mldsaDerivationPath(accountIndex: number, addressIndex: number): string {
-    requireIndexes(accountIndex, addressIndex);
-    return `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/1'/${addressIndex}'`;
 }
 
 /** New 24-word mnemonic from Web Crypto randomness. */
@@ -91,35 +67,21 @@ export function seedFromMnemonic(mnemonic: string, passphrase = ''): Uint8Array 
     return bip39.mnemonicToSeedSync(normalized, passphrase);
 }
 
-/** Derive one account/address from a seed. */
-export function deriveFromSeed(seed: Uint8Array, accountIndex = 0, addressIndex = 0): DerivedAccount {
-    const path = derivationPath(accountIndex, addressIndex);
-    const mldsaPath = mldsaDerivationPath(accountIndex, addressIndex);
-    const root = HDKey.fromMasterSeed(seed);
-    const node = root.derive(path);
-    const mldsaNode = root.derive(mldsaPath);
-    if (!node.privateKey || !node.publicKey || !mldsaNode.privateKey) {
-        throw new Error('Derived node has no private key');
-    }
-    const publicKey = [bytesToHex(node.publicKey), bytesToBase64(mldsaPublicKey(mldsaNode.privateKey))];
-    return { path, mldsaPath, privateKey: bytesToHex(node.privateKey), mldsaSeed: bytesToHex(mldsaNode.privateKey), publicKey, address: createUserAddress(publicKey) };
+/** The key pair and the address of an account and address index of a seed, for the scheme. */
+export function deriveFromSeed(seed: Uint8Array, scheme: SignatureScheme, accountIndex = 0, addressIndex = 0): DerivedAccount {
+    requireIndexes(accountIndex, addressIndex);
+    const secret = getCrypto(scheme).deriveSecret(seed, STREEMBIT_COIN_TYPE, accountIndex, addressIndex);
+    const pair = keyPairOf(secret.keysecret, scheme);
+    return { ...pair, address: createUserAddress(pair) };
 }
 
 /** Convenience for one-off use (restore flows, tests). For interactive use derive the seed once. */
-export function deriveAccount(mnemonic: string, accountIndex = 0, addressIndex = 0, passphrase = ''): DerivedAccount {
-    return deriveFromSeed(seedFromMnemonic(mnemonic, passphrase), accountIndex, addressIndex);
+export function deriveAccount(mnemonic: string, scheme: SignatureScheme, accountIndex = 0, addressIndex = 0, passphrase = ''): DerivedAccount {
+    return deriveFromSeed(seedFromMnemonic(mnemonic, passphrase), scheme, accountIndex, addressIndex);
 }
 
 /** Derivation for display and address discovery: the public key and the address, no secret is returned. */
-export function deriveAddressOnly(seed: Uint8Array, accountIndex = 0, addressIndex = 0): DerivedAddress {
-    const path = derivationPath(accountIndex, addressIndex);
-    const mldsaPath = mldsaDerivationPath(accountIndex, addressIndex);
-    const root = HDKey.fromMasterSeed(seed);
-    const node = root.derive(path);
-    const mldsaNode = root.derive(mldsaPath);
-    if (!node.publicKey || !mldsaNode.privateKey) {
-        throw new Error('Derived node has no public key');
-    }
-    const publicKey = [bytesToHex(node.publicKey), bytesToBase64(mldsaPublicKey(mldsaNode.privateKey))];
-    return { path, mldsaPath, publicKey, address: createUserAddress(publicKey) };
+export function deriveAddressOnly(seed: Uint8Array, scheme: SignatureScheme, accountIndex = 0, addressIndex = 0): DerivedAddress {
+    const { keysource, publickey, scheme: derivedScheme, address } = deriveFromSeed(seed, scheme, accountIndex, addressIndex);
+    return { keysource, publickey, scheme: derivedScheme, address };
 }

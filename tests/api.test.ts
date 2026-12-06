@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
+import type { SignerPublicKey, SignatureEnvelope } from 'streembit-bc-types';
+
 import * as api from '../src/api';
 
 const ACCOUNT = 'SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3';
@@ -463,18 +465,21 @@ describe('Faucet request', () => {
 });
 
 describe('Multisig requests of the node', () => {
-    const SCHEME = 'secp256k1+ml-dsa-65';
-    // An ML-DSA key whose Base64 text holds '+', '/' and the '=' padding, the characters a query string must escape
-    const SIGNER = ['02' + 'ab'.repeat(32), Buffer.alloc(1952, Buffer.from([0xfb, 0xff, 0xbf])).toString('base64')];
-    const ENVELOPE = { publickey: SIGNER, scheme: SCHEME, signature: ['3044' + 'cd'.repeat(68), Buffer.alloc(3309, 0xcd).toString('base64')] };
+    // Two schemes, so the readers are shown to take a key and a signature of any number of entries
+    const SIGNER: SignerPublicKey = { keysource: 'key', publickey: ['AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2'], scheme: 'secp256k1' };
+    // The public key string of SIGNER, as tests/wallet-vectors.json has it for the same key, written outside the SDK
+    const SIGNER_STRING = 'PAAQS43FMNYDENJWNMYQAIIDTWHI5GAWVC3WQGFQ563DKV3XQXACNPS5HNDODASBSMFLTXJBG3G6LR7EFU';
+    const HYBRID_SIGNER: SignerPublicKey = { keysource: 'key', publickey: ['AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2', 'ZXG43TON'.repeat(390)], scheme: 'secp256k1+ml-dsa-65' };
+    const ENVELOPE: SignatureEnvelope = { ...SIGNER, signature: ['GBCAEIDZNFVY7DYU5LC3YFIR2U2JV63HJRILWWLY466EODVYHLLZFQEDX4BCAUK23XAPUZWKH2HM2JCLZAPVRTPNM3FOOOK5CK4CPKJ7BQ7EEIN4'], signaturesource: 'signature' };
+    const HYBRID_ENVELOPE: SignatureEnvelope = { ...HYBRID_SIGNER, signature: [ENVELOPE.signature[0], 'ZXG43TON'.repeat(661)], signaturesource: 'signature' };
     const RECORD = {
         id: 'e'.repeat(64),
         unsignedTx: { type: 'contract_call', from: ACCOUNT, to: CONTRACT, method: 'addKey', data: '7b7d', sequence: 4, timestamp: 1760000000000 },
         contract: CONTRACT,
         method: 'addKey',
         thresholdM: 2,
-        authorizedSigners: [{ publickey: SIGNER, scheme: SCHEME }],
-        signatures: [{ ...ENVELOPE, receivedAt: 1760000000500 }],
+        authorizedSigners: [SIGNER, HYBRID_SIGNER],
+        signatures: [{ ...ENVELOPE, receivedAt: 1760000000500 }, { ...HYBRID_ENVELOPE, receivedAt: 1760000000600 }],
         status: 'pending',
         createdAt: 1760000000100,
         expiresAt: 1760003600000
@@ -500,39 +505,56 @@ describe('Multisig requests of the node', () => {
         await new Promise<void>(resolve => node.close(() => resolve()));
     });
 
-    it('writes the public key as two signer values in the list order, and reads the records in the envelope forms', async () => {
-        assert.equal(SIGNER[1].length, 2604);
-        assert.ok(SIGNER[1].includes('+') && SIGNER[1].includes('/') && SIGNER[1].endsWith('='));
+    it('writes the public key as one signer value, its public key string, and reads the records in the envelope forms', async () => {
         answer = RECORD;
         hits.length = 0;
         const records = await api.fetchMultisigRequests(SIGNER, 'pending');
         assert.equal(hits.length, 1);
         const url = new URL(hits[0].replace(/^GET /, ''), 'http://node');
         assert.equal(url.pathname, '/api/v1/multisig');
-        assert.deepEqual(url.searchParams.getAll('signer'), SIGNER, 'the two values arrive as a two-entry list, unchanged');
+        assert.deepEqual(url.searchParams.getAll('signer'), [SIGNER_STRING], 'one value, the public key string');
+        assert.ok(hits[0].includes(`signer=${SIGNER_STRING}`), 'the string needs no escaping in a web address');
         assert.equal(url.searchParams.get('status'), 'pending');
-        // this key is all '+' and '/', each three characters when escaped: the longest address a key can give
-        assert.ok(hits[0].length < 8192, 'the longest address stays far below the 16,384 characters the node accepts');
         assert.equal(records.length, 1);
-        assert.deepEqual(records[0].authorizedSigners, [{ publickey: SIGNER, scheme: SCHEME }]);
-        assert.deepEqual(records[0].signatures, [{ ...ENVELOPE, receivedAt: 1760000000500 }]);
+        assert.deepEqual(records[0].authorizedSigners, [SIGNER, HYBRID_SIGNER]);
+        assert.deepEqual(records[0].signatures, [{ ...ENVELOPE, receivedAt: 1760000000500 }, { ...HYBRID_ENVELOPE, receivedAt: 1760000000600 }]);
 
         hits.length = 0;
         await api.fetchMultisigRequests(SIGNER);
-        assert.deepEqual(new URL(hits[0].replace(/^GET /, ''), 'http://node').searchParams.getAll('signer'), SIGNER);
+        assert.deepEqual(new URL(hits[0].replace(/^GET /, ''), 'http://node').searchParams.getAll('signer'), [SIGNER_STRING]);
         assert.ok(!hits[0].includes('status='));
+
+        // a key that cannot be written as a public key string is refused before anything is sent
+        hits.length = 0;
+        assert.throws(() => api.fetchMultisigRequests({ ...SIGNER, keysource: 'location' }), /not resolved/);
+        assert.throws(() => api.fetchMultisigRequests({ ...SIGNER, publickey: [] }));
+        assert.throws(() => api.fetchMultisigRequests(HYBRID_SIGNER), /not implemented/, 'a scheme whose provider is not implemented yet');
+        assert.equal(hits.length, 0);
     });
 
     it('reports a record whose keys or signatures are not in the envelope forms', async () => {
-        answer = { ...RECORD, authorizedSigners: [SIGNER[0]] };
+        answer = { ...RECORD, authorizedSigners: [SIGNER.publickey[0]] };
         await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /authorised signer that is not an object/.test(err.message));
-        answer = { ...RECORD, authorizedSigners: [{ publickey: SIGNER[0], scheme: SCHEME }] };
-        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "publickey" list/.test(err.message));
-        answer = { ...RECORD, authorizedSigners: [{ publickey: SIGNER }] };
+        answer = { ...RECORD, authorizedSigners: [{ ...SIGNER, publickey: SIGNER.publickey[0] }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /no "publickey" list of strings/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ ...SIGNER, publickey: [] }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /no "publickey" list of strings/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ keysource: 'key', publickey: SIGNER.publickey }] };
         await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /"scheme"/.test(err.message));
-        answer = { ...RECORD, signatures: [{ publickey: SIGNER[0], signature: ENVELOPE.signature[0], receivedAt: 1 }] };
-        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "publickey" list/.test(err.message));
-        answer = { ...RECORD, signatures: [{ ...ENVELOPE, signature: [ENVELOPE.signature[0]], receivedAt: 1 }] };
-        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /two-entry "signature" list/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ publickey: SIGNER.publickey, scheme: SIGNER.scheme }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /"keysource"/.test(err.message));
+        answer = { ...RECORD, authorizedSigners: [{ ...SIGNER, keysource: 'file' }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /unknown "keysource" value "file"/.test(err.message));
+        answer = { ...RECORD, signatures: [{ ...ENVELOPE, signature: ENVELOPE.signature[0], receivedAt: 1 }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /no "signature" list of strings/.test(err.message));
+        answer = { ...RECORD, signatures: [{ ...SIGNER, signature: ENVELOPE.signature, receivedAt: 1 }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /"signaturesource"/.test(err.message));
+        answer = { ...RECORD, signatures: [{ ...ENVELOPE, signaturesource: 'text', receivedAt: 1 }] };
+        await assert.rejects(api.fetchMultisigRequests(SIGNER), (err: unknown) => err instanceof api.ApiError && /unknown "signaturesource" value "text"/.test(err.message));
+        // a key by location and a signature by hash are forms of the envelope too
+        answer = { ...RECORD, authorizedSigners: [{ ...SIGNER, keysource: 'location' }], signatures: [{ ...ENVELOPE, signaturesource: 'hash', receivedAt: 1 }] };
+        const [record] = await api.fetchMultisigRequests(SIGNER);
+        assert.equal(record.authorizedSigners[0].keysource, 'location');
+        assert.equal(record.signatures[0].signaturesource, 'hash');
     });
 });

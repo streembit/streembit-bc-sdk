@@ -1,156 +1,123 @@
 /**
- * Hybrid signing, scheme secp256k1+ml-dsa-65: one ECDSA secp256k1 signature and one ML-DSA-65 signature over
- * the same data, and both must verify.
+ * Signing and verifying, for every signature scheme.
  *
- * ECDSA: SHA-256 of the data, @noble/curves, DER output, low-S, RFC 6979 nonce hedged with extra entropy
- * (RFC 6979 section 3.6). ML-DSA-65: the data bytes themselves, with the context string, through node:crypto
- * (./mldsa); hedged, so two signatures of the same data differ.
+ * The SDK holds no signature algorithm. A scheme is chosen by its name, and the crypto package
+ * streembit-bc-crypto gives the provider of that name (getCrypto); a new scheme is added there and nowhere
+ * here. The node, the CLI and the wallets call these functions and never the crypto package.
  *
- * A private key is two secrets, each 64 hex characters: the secp256k1 private key and the ML-DSA seed. A public
- * key is the list [secp256k1 key (66 hex), ML-DSA key (Base64)], and a signature the list [ECDSA DER (hex),
- * ML-DSA (Base64)], in that order everywhere. The one-string forms a person handles, and the comparison of two
- * keys, are in ./utility.
+ * The shapes are those a transaction, a block and the state carry (streembit-bc-types):
+ *   SignerPublicKey    { keysource, publickey, scheme }: a public key
+ *   TxSignParam        a SignerPublicKey with its keysecret: a key pair
+ *   SignatureEnvelope  a SignerPublicKey with signature and signaturesource: a signature and the key that made it
+ * The crypto package knows none of them: it takes bytes and its own plain shapes, and these functions translate.
  *
- * verify() accepts one written form only: lower-case hex, Base64 exactly as bytesToBase64 produces it, and a
- * low-S ECDSA signature. Any other spelling of a valid key or signature is rejected, so nobody can give a signed
- * transaction a second transaction id.
+ * Written forms. The entries of publickey and of signature, and keysecret, are Base32 as the crypto package
+ * writes them (upper case, without padding); the data to sign is lower-case hex. Any other spelling is refused,
+ * so a signed transaction has one written form. keysecret is the secret itself and its scheme is the field
+ * beside it; the longer string a person keeps, which carries its scheme, is read and written in ./utility.
  *
- * Everything that signs goes through the Signer interface: the in-memory SoftwareSigner or a hardware
- * device. SoftwareSigner holds the private key for the lifetime of the object; create one for one action
- * and dispose it.
+ * Every signature is made and verified with the context SIGNATURE_CONTEXT_TEXT; a scheme that takes no context
+ * ignores it.
+ *
+ * A key or a signature that an envelope does not carry itself (keysource 'location', signaturesource 'hash')
+ * has to be resolved by the caller before it comes here: verify throws for such an envelope.
  */
 
-import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { SCHEME_SECP256K1_MLDSA65 } from 'streembit-bc-types';
-import type { TransactionSignature } from 'streembit-bc-types';
-import { sha256 } from './hashing';
-import { bytesToHex, hexToBytes, utf8ToBytes, bytesToBase64, base64ToBytes, randomBytes } from './encoding';
-import { createUserAddress } from './address';
-import { mldsaPublicKey, mldsaSign, mldsaVerify, hybridPublicKeyBytes, MLDSA_SEED_LENGTH } from './mldsa';
+import { getCrypto, hexToBytes, utf8ToBytes } from 'streembit-bc-crypto';
+import type { PublicKey } from 'streembit-bc-crypto';
+import { SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
+import type { SignatureScheme, SignerPublicKey, TxSignParam, SignatureEnvelope } from 'streembit-bc-types';
 
-/** The ML-DSA context string: a signature made without it, or with another context, does not verify. */
-const MLDSA_CONTEXT = utf8ToBytes('streembit');
+const CONTEXT = utf8ToBytes(SIGNATURE_CONTEXT_TEXT);
 
-/** Anything that can sign for an address: the in-memory SoftwareSigner or a hardware device. */
-export interface Signer {
-    /** [secp256k1 public key (66 hex chars, compressed), ML-DSA-65 public key (Base64)] */
-    readonly publicKey: string[];
-    /** 'S' address derived from publicKey */
-    readonly address: string;
-    /** [DER ECDSA signature (hex), ML-DSA-65 signature (Base64)] over the raw data (hex) */
-    sign(dataHex: string): Promise<string[]>;
+/** The public key in the crypto package's shape; throws when the key is not carried itself */
+function carriedKey(key: SignerPublicKey): PublicKey {
+    if (!key || key.keysource !== 'key') {
+        throw new Error('The public key is not resolved: its keysource is not "key"');
+    }
+    return { publickey: key.publickey, scheme: key.scheme };
 }
 
-function requireSecrets(privateKeyHex: string, mldsaSeedHex: string): void {
-    if (typeof privateKeyHex !== 'string' || privateKeyHex.length !== 64) {
-        throw new Error('Private key must be 64 hex characters (32 bytes)');
-    }
-    if (typeof mldsaSeedHex !== 'string' || mldsaSeedHex.length !== 64) {
-        throw new Error('ML-DSA seed must be 64 hex characters (32 bytes)');
+/** True when the scheme can be used here: the crypto package has a provider for it and the provider is implemented. Never throws. */
+export function isSchemeImplemented(scheme: SignatureScheme): boolean {
+    try {
+        // a provider that is implemented answers; one whose functions are still to come, and an unknown scheme, throw
+        getCrypto(scheme).isPublicKey({ publickey: [], scheme });
+        return true;
+    } catch {
+        return false;
     }
 }
 
-/** Sign raw data (hex) with the two secrets (hex). Returns [DER ECDSA signature (hex), ML-DSA-65 signature (Base64)]. */
-export function sign(dataHex: string, privateKeyHex: string, mldsaSeedHex: string): string[] {
-    requireSecrets(privateKeyHex, mldsaSeedHex);
-    const data = hexToBytes(dataHex);
-    const compact = secp256k1.sign(sha256(data), hexToBytes(privateKeyHex), { prehash: false, lowS: true, extraEntropy: true });
-    const der = secp256k1.Signature.fromBytes(compact, 'compact').toBytes('der');
-    const mldsa = mldsaSign(data, hexToBytes(mldsaSeedHex), MLDSA_CONTEXT);
-    return [bytesToHex(der), bytesToBase64(mldsa)];
+/** A new random key pair of the scheme */
+export function createKeyPair(scheme: SignatureScheme): TxSignParam {
+    const pair = getCrypto(scheme).createKeyPair();
+    return { keysecret: pair.keysecret, keysource: 'key', publickey: pair.publickey, scheme: pair.scheme };
+}
+
+/** The key pair that belongs to a secret of the scheme */
+export function keyPairOf(keysecret: string, scheme: SignatureScheme): TxSignParam {
+    const pair = getCrypto(scheme).keyPairOf({ keysecret, scheme });
+    return { keysecret: pair.keysecret, keysource: 'key', publickey: pair.publickey, scheme: pair.scheme };
 }
 
 /**
- * Verify a signature list over raw data (hex) with a public key list: both lists have exactly two entries in
- * the written form, the ECDSA signature is low-S and verifies with the first key, and the ML-DSA signature
- * verifies with the second key and the context string.
+ * Signs the data (hex) with the key pair and gives the signature envelope, its fields in the order they are
+ * written everywhere: keysource, publickey, scheme, signature, signaturesource. The envelope carries the public
+ * key of the pair as given; isKeyPair tells whether the secret belongs to it.
  */
-export function verify(dataHex: string, signature: string[], publicKey: string[]): boolean {
+export async function sign(dataHex: string, key: TxSignParam): Promise<SignatureEnvelope> {
+    const publicKey = carriedKey(key);
+    const signature = await getCrypto(key.scheme).sign(hexToBytes(dataHex), { keysecret: key.keysecret, scheme: key.scheme }, { context: CONTEXT });
+    return { keysource: 'key', publickey: [...publicKey.publickey], scheme: key.scheme, signature: signature.signature, signaturesource: 'signature' };
+}
+
+/**
+ * True when the envelope's signature verifies over the data (hex) with the envelope's public key, both in the
+ * written form of the envelope's scheme. False for anything else, a scheme that is not implemented included.
+ * Throws for an envelope that is not resolved: its key is a location or its signature a hash.
+ */
+export function verify(dataHex: string, envelope: SignatureEnvelope): boolean {
+    if (!envelope) {
+        return false;
+    }
+    if (envelope.keysource === 'location') {
+        throw new Error('The signature envelope is not resolved: its public key is a location');
+    }
+    if (envelope.signaturesource === 'hash') {
+        throw new Error('The signature envelope is not resolved: its signature is a hash');
+    }
+    if (envelope.keysource !== 'key' || envelope.signaturesource !== 'signature') {
+        return false;
+    }
     try {
-        if (!Array.isArray(signature) || signature.length !== 2 || typeof signature[0] !== 'string' || typeof signature[1] !== 'string') {
-            return false;
-        }
-        const keys = hybridPublicKeyBytes(publicKey);
-        const data = hexToBytes(dataHex);
-        if (!secp256k1.verify(hexToBytes(signature[0]), sha256(data), keys.secp256k1, { prehash: false, format: 'der', lowS: true })) {
-            return false;
-        }
-        return mldsaVerify(data, base64ToBytes(signature[1]), keys.mldsa, MLDSA_CONTEXT);
+        const provider = getCrypto(envelope.scheme);
+        return provider.verify(hexToBytes(dataHex), { scheme: envelope.scheme, signature: envelope.signature }, { publickey: envelope.publickey, scheme: envelope.scheme }, { context: CONTEXT });
     } catch {
         return false;
     }
 }
 
-/** Verify a signature envelope over raw data (hex): the scheme is secp256k1+ml-dsa-65 and its signature verifies with its public key. */
-export function verifyEnvelope(dataHex: string, envelope: TransactionSignature): boolean {
-    if (!envelope || envelope.scheme !== SCHEME_SECP256K1_MLDSA65) {
-        return false;
-    }
-    return verify(dataHex, envelope.signature, envelope.publickey);
-}
-
-/** The public key list [secp256k1 key (66 hex, compressed), ML-DSA-65 key (Base64)] of the two secrets (hex). */
-export function getPublicKey(privateKeyHex: string, mldsaSeedHex: string): string[] {
-    requireSecrets(privateKeyHex, mldsaSeedHex);
-    return [bytesToHex(secp256k1.getPublicKey(hexToBytes(privateKeyHex), true)), bytesToBase64(mldsaPublicKey(hexToBytes(mldsaSeedHex)))];
-}
-
-/** New random key pair: the two secrets as hex and the public key list. */
-export function generateKeyPair(): { privateKey: string; mldsaSeed: string; publicKey: string[] } {
-    const privateKey = bytesToHex(secp256k1.utils.randomSecretKey());
-    const mldsaSeed = bytesToHex(randomBytes(MLDSA_SEED_LENGTH));
-    return { privateKey, mldsaSeed, publicKey: getPublicKey(privateKey, mldsaSeed) };
-}
-
-/** Sign-and-verify self test of a key pair; false on a malformed key, throws when signing itself fails. */
-export function validateKeyPair(publicKey: string[], privateKeyHex: string, mldsaSeedHex: string): boolean {
-    if (typeof privateKeyHex !== 'string' || !/^[0-9a-f]{64}$/.test(privateKeyHex)) {
-        return false;
-    }
-    if (typeof mldsaSeedHex !== 'string' || !/^[0-9a-f]{64}$/.test(mldsaSeedHex)) {
-        return false;
-    }
+/** True when the key is carried itself and is well formed for its scheme. Never throws. */
+export function isPublicKey(key: SignerPublicKey): boolean {
     try {
-        hybridPublicKeyBytes(publicKey);
+        return getCrypto(key.scheme).isPublicKey(carriedKey(key));
     } catch {
         return false;
     }
-    const payloadHex = bytesToHex(utf8ToBytes('validateKeyPair-test'));
-    let signature: string[];
-    try {
-        signature = sign(payloadHex, privateKeyHex, mldsaSeedHex);
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`validateKeyPair failed to sign self-test payload with NODE_PRIVATE_KEY: ${message}`);
-    }
-    return verify(payloadHex, signature, publicKey);
 }
 
-/** In-memory signer over the two secrets. Call dispose() as soon as the signing action is complete. */
-export class SoftwareSigner implements Signer {
-    private privateKey: string;
-    private mldsaSeed: string;
-    public readonly publicKey: string[];
-    public readonly address: string;
-
-    constructor(privateKeyHex: string, mldsaSeedHex: string) {
-        requireSecrets(privateKeyHex, mldsaSeedHex);
-        this.privateKey = privateKeyHex;
-        this.mldsaSeed = mldsaSeedHex;
-        this.publicKey = getPublicKey(privateKeyHex, mldsaSeedHex);
-        this.address = createUserAddress(this.publicKey);
+/** True when the secret of the key pair belongs to its public key. It does not sign. Never throws. */
+export function isKeyPair(pair: TxSignParam): boolean {
+    try {
+        const key = carriedKey(pair);
+        return getCrypto(pair.scheme).isKeyPair({ keysecret: pair.keysecret, publickey: key.publickey, scheme: key.scheme });
+    } catch {
+        return false;
     }
+}
 
-    public async sign(dataHex: string): Promise<string[]> {
-        if (!this.privateKey || !this.mldsaSeed) {
-            throw new Error('Signer has been disposed');
-        }
-        return sign(dataHex, this.privateKey, this.mldsaSeed);
-    }
-
-    /** Drops the key references. JavaScript cannot guarantee the bytes are erased; this limits the window. */
-    public dispose(): void {
-        this.privateKey = '';
-        this.mldsaSeed = '';
-    }
+/** The bytes of the public key, as its scheme defines them; an address is hashed from them. Throws when the key is not well formed. */
+export function publicKeyBytes(key: SignerPublicKey): Uint8Array {
+    return getCrypto(key.scheme).publicKeyBytes(carriedKey(key));
 }
