@@ -1,35 +1,82 @@
 {
   "generatedBy": {
     "repository": "streembit-bc-sdk",
-    "version": "1.0.0",
-    "generatedAt": "2026-10-28T17:38:20.487Z"
+    "version": "1.0.6",
+    "generatedAt": "2026-12-06T20:36:46.725Z"
   },
   "chainId": 1337,
   "version": 1,
-  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "scheme": "secp256k1",
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+  "refusedMnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "seed": "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf705489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840",
   "accounts": [
     {
+      "account": 0,
+      "index": 0,
       "path": "m/44'/19640701'/0'/0/0",
-      "privateKey": "db2bab361a2d3a3d77a3ab32c0e617e27584d46d04e2e7010c4254a66b082dad",
-      "publicKey": "02b2464f4bc84c56695fd058cfaa1a78327411e26e7aca58e7ce8b0d52cedcf25b",
-      "address": "SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3"
+      "privateKeyHex": "26cf91088c641af09588d845ff7c1c354c6b2c0d911010adfaf44a4447e15860",
+      "publicKeyHex": "039d8e8e9816a8b76818b0efb635577785c026be5d3b46e18241930ab9dd2136cd",
+      "key": {
+        "keysecret": "E3HZCCEMMQNPBFMI3BC767A4GVGGWLANSEIBBLP26RFEIR7BLBQA",
+        "keysource": "key",
+        "publickey": [
+          "AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2"
+        ],
+        "scheme": "secp256k1"
+      },
+      "address": "SB2Tad2JbyuLu3hryFq19CHqckhUZnKoQScU3UhgtMw4q5EBfeDy",
+      "publicKeyString": "PAAQS43FMNYDENJWNMYQAIIDTWHI5GAWVC3WQGFQ563DKV3XQXACNPS5HNDODASBSMFLTXJBG3G6LR7EFU",
+      "secretString": "SAAQS43FMNYDENJWNMYQAIBGZ6IQRDDEDLYJLCGYIX7XYHBVJRVSYDMRCAIK36XUJJCEPYKYMBWSYPO7"
     },
     {
+      "account": 0,
+      "index": 1,
       "path": "m/44'/19640701'/0'/0/1",
-      "privateKey": "f2018d9a96d5788145b804ce957964bfeecdb8bc7667d0d25d0d61730ca2907f",
-      "publicKey": "0384cdfcb334a91b824fcae61ee479f49e643e6bdc6e0582c92669f339e312caec",
-      "address": "SixHfQZLaJHrMfcXQTo6L8NNBCNT5zReCJ"
+      "privateKeyHex": "65548c4e30c1a15dab3fc3272fe6a59f3629296a485c6a375bc03d51972c05d9",
+      "publicKeyHex": "03314ffa45cd5604a12f520aa60948038823cc2ef401fd3b12ae6eccc36ca63b35",
+      "key": {
+        "keysecret": "MVKIYTRQYGQV3KZ7YMTS7ZVFT43CSKLKJBOGUN23YA6VDFZMAXMQ",
+        "keysource": "key",
+        "publickey": [
+          "AMYU76SFZVLAJIJPKIFKMCKIAOECHTBO6QA72OYSVZXMZQ3MUY5TK"
+        ],
+        "scheme": "secp256k1"
+      },
+      "address": "SB378bXZj6phj2LAQSNTjemF4JZSmaitLqLbJHAZ1WATJbhYvYuG",
+      "publicKeyString": "PAAQS43FMNYDENJWNMYQAIIDGFH7URONKYCKCL2SBKTASSADRAR4YLXUAH6TWEVON3GMG3FGHM263FP7DU",
+      "secretString": "SAAQS43FMNYDENJWNMYQAIDFKSGE4MGBUFO2WP6DE4X6NJM7GYUSS2SILRVDOW6AHVIZOLAF3EBNB2Q3"
     },
     {
+      "account": 1,
+      "index": 0,
       "path": "m/44'/19640701'/1'/0/0",
-      "privateKey": "c519c816d6d924d3a9bc5c1af28b99944167b97320e453c93a74f2f0adabf7f8",
-      "publicKey": "027ca4b41c546559c32ae1b5af4ff2cf1c4af6720c5ff7d48b9478cdf6c3c48feb",
-      "address": "SXn81z27ALhgp7fkyZcmamTthW5ZsAguQK"
+      "privateKeyHex": "6a2abefdddd3c49c482455fd13dae01dadf4f3f152ffcbed40d48df65ca1a99a",
+      "publicKeyHex": "02ae61cd47996178bd44124a87ff43cc956a5bc2650d3d6316b6dc154c82b1bf70",
+      "key": {
+        "keysecret": "NIVL57O52PCJYSBEKX6RHWXADWW7J47RKL74X3KA2SG7MXFBVGNA",
+        "keysource": "key",
+        "publickey": [
+          "AKXGDTKHTFQXRPKECJFIP72DZSKWUW6CMUGT2YYWW3OBKTECWG7XA"
+        ],
+        "scheme": "secp256k1"
+      },
+      "address": "SB312bjwufQvbyQjja2hGanXJxcyygLEkGjHNQ3QHjHseJLBseqd",
+      "publicKeyString": "PAAQS43FMNYDENJWNMYQAIICVZQ42R4ZMF4L2RASJKD76Q6MSVVFXQTFBU6WGFVW3QKUZAVRX5YI7D4L24",
+      "secretString": "SAAQS43FMNYDENJWNMYQAIDKFK7P3XOTYSOEQJCV7UJ5VYA5VX2PH4KS77F62QGURX3FZINJTKLN5FAV"
     }
   ],
   "contractAddress": {
     "cid32": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
-    "address": "CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2"
+    "address": "CB2bPVxeuKKGMeDHgnKsHx8FSnnL2QT1jggrPfnE7s31rXKAiVEz"
+  },
+  "deployedContractAddress": {
+    "filePath": "dist/node/smart-contracts/governance/governance_v1.js",
+    "address": "CB2d4iADrr8wDyf9givc3ZPsVB7AB2ZpfyQb7htpc1aneNoE7q7b"
+  },
+  "idContractAddress": {
+    "cid32": "1111111111111111111111111111111111111111111111111111111111111111",
+    "address": "CB3CFEe4VomJTFPaCmZt2uageVKGMmXR8nZypgfsqpEoMa5jHoCZ"
   },
   "encoding": {
     "input": {
@@ -63,17 +110,25 @@
   },
   "signature": {
     "dataHex": "7b2261223a317d",
-    "privateKey": "db2bab361a2d3a3d77a3ab32c0e617e27584d46d04e2e7010c4254a66b082dad",
-    "publicKey": "02b2464f4bc84c56695fd058cfaa1a78327411e26e7aca58e7ce8b0d52cedcf25b",
-    "signature": "3046022100d6bdcc2c807082c11fed3fe8245d68dea02ebab8006d27f96d60a86e8500febf022100da2f1dde980a3cfd97d972ef95076f5eaf30e39155906fd579f0f98e7fc85529"
+    "envelope": {
+      "keysource": "key",
+      "publickey": [
+        "AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2"
+      ],
+      "scheme": "secp256k1",
+      "signature": [
+        "GBCAEIDZNFVY7DYU5LC3YFIR2U2JV63HJRILWWLY466EODVYHLLZFQEDX4BCAUK23XAPUZWKH2HM2JCLZAPVRTPNM3FOOOK5CK4CPKJ7BQ7EEIN4"
+      ],
+      "signaturesource": "signature"
+    }
   },
   "transfer": {
     "tx": {
       "version": 1,
       "chainId": 1337,
       "type": "transfer",
-      "from": "SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3",
-      "to": "SixHfQZLaJHrMfcXQTo6L8NNBCNT5zReCJ",
+      "from": "SB2Tad2JbyuLu3hryFq19CHqckhUZnKoQScU3UhgtMw4q5EBfeDy",
+      "to": "SB378bXZj6phj2LAQSNTjemF4JZSmaitLqLbJHAZ1WATJbhYvYuG",
       "amount": "12.5",
       "asset": "SBRIT",
       "sequence": 1,
@@ -85,21 +140,28 @@
       },
       "signature": [
         {
-          "publickey": "02b2464f4bc84c56695fd058cfaa1a78327411e26e7aca58e7ce8b0d52cedcf25b",
-          "signature": "304402206352c829a9b68a362c38f627eecda6a1eac5f18a446f192ba11cc705aa5a2d4d02204dcac3165ad98a76d397de0c0b930ff68ec891ce8c8b7fc89596b0e1eee4d858"
+          "keysource": "key",
+          "publickey": [
+            "AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2"
+          ],
+          "scheme": "secp256k1",
+          "signature": [
+            "GBCAEIDBKSBFOFLVVKB4Z2ZUY5VMTSVFEDZNE7D2I4ISHABYUCSTZU2GKEBCACSPJKHW32SO3M7RZVCABZ7IB4TX4GIHP7DRWIS74VOSYXGDKECH"
+          ],
+          "signaturesource": "signature"
         }
       ]
     },
-    "preimageHex": "7b22616d6f756e74223a2231322e35222c226173736574223a225342524954222c22636861696e4964223a313333372c2266726f6d223a22534d774233597974767431316e37396a5443427766436f6d593843734273786a6433222c2273616c74223a226163376539316462336665303462613134373863333136333136306534663133222c2273657175656e6365223a312c2274696d657374616d70223a313736303030303030303030302c22746f223a225369784866515a4c614a48724d66635851546f364c384e4e42434e54357a5265434a222c2274797065223a227472616e73666572222c2276657273696f6e223a317d",
-    "txid": "3b825db7f49c0230b0d96395727180612d5461e26d0c86815571edf7bb46b63e"
+    "preimageHex": "7b22616d6f756e74223a2231322e35222c226173736574223a225342524954222c22636861696e4964223a313333372c2266726f6d223a22534232546164324a6279754c753368727946713139434871636b68555a6e4b6f5153635533556867744d77347135454266654479222c2273616c74223a226163376539316462336665303462613134373863333136333136306534663133222c2273657175656e6365223a312c2274696d657374616d70223a313736303030303030303030302c22746f223a22534233373862585a6a3670686a324c4151534e546a656d46344a5a536d6169744c714c624a48415a315741544a62685976597547222c2274797065223a227472616e73666572222c2276657273696f6e223a317d",
+    "txid": "a88ae501c6dd56c0d886c01f823c17bfd30e1ca516d834920988d410a029cc69"
   },
   "contractCall": {
     "tx": {
       "version": 1,
       "chainId": 1337,
       "type": "contract_call",
-      "from": "SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3",
-      "to": "CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2",
+      "from": "SB2Tad2JbyuLu3hryFq19CHqckhUZnKoQScU3UhgtMw4q5EBfeDy",
+      "to": "CB2bPVxeuKKGMeDHgnKsHx8FSnnL2QT1jggrPfnE7s31rXKAiVEz",
       "amount": "0",
       "asset": "SBRIT",
       "sequence": 2,
@@ -111,33 +173,47 @@
       },
       "signature": [
         {
-          "publickey": "02b2464f4bc84c56695fd058cfaa1a78327411e26e7aca58e7ce8b0d52cedcf25b",
-          "signature": "3046022100c79d4df3e190b66f4deabdc0d633fdf905173db1c085ff7c59f9cfcd2f7f85b1022100d572aeca8feaf02a2754e84d5006e664bedf2704cb8e7552bc1ede5d06ec6043"
+          "keysource": "key",
+          "publickey": [
+            "AOOY5DUYC2ULO2AYWDX3MNKXO6C4AJV6LU5UNYMCIGJQVOO5EE3M2"
+          ],
+          "scheme": "secp256k1",
+          "signature": [
+            "GBCAEIBPGCGYLXXNK2CRPZKWZKHIJRKJHH7YA3TL4BIZWSBNZQSXSSMQ5IBCAGLB3A4IDZR2LLLY47VXHZVO3ZJEPKMKTOEHHLTWOKDIMXHMIIA7"
+          ],
+          "signaturesource": "signature"
         }
       ],
       "data": "7b2276616c696461746f724964223a227631227d",
       "method": "register",
       "codeHash": "abababababababababababababababababababababababababababababababab",
       "sandboxHash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-      "cid": "CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2",
+      "cid": "CB2bPVxeuKKGMeDHgnKsHx8FSnnL2QT1jggrPfnE7s31rXKAiVEz",
       "location": "file_system"
     },
-    "preimageHex": "7b22616d6f756e74223a2230222c226173736574223a225342524954222c22636861696e4964223a313333372c22636964223a2243506e7376556d5a36696d734b4d3151596935426269336347325555593544676d32222c22636f646548617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2264617461223a2237623232373636313663363936343631373436663732343936343232336132323736333132323764222c2266726f6d223a22534d774233597974767431316e37396a5443427766436f6d593843734273786a6433222c226c6f636174696f6e223a2266696c655f73797374656d222c226d6574686f64223a227265676973746572222c2273616c74223a223037613932633162303334363263643461636564363262373464353766363239222c2273616e64626f7848617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c2273657175656e6365223a322c2274696d657374616d70223a313736303030303030313030302c22746f223a2243506e7376556d5a36696d734b4d3151596935426269336347325555593544676d32222c2274797065223a22636f6e74726163745f63616c6c222c2276657273696f6e223a317d",
-    "txid": "38a92f857d1d1565b30ade3eb7bbd056b4790d03c045cc4152f8b6ffe8097871",
+    "preimageHex": "7b22616d6f756e74223a2230222c226173736574223a225342524954222c22636861696e4964223a313333372c22636964223a224342326250567865754b4b474d654448676e4b7348783846536e6e4c325154316a67677250666e453773333172584b416956457a222c22636f646548617368223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2264617461223a2237623232373636313663363936343631373436663732343936343232336132323736333132323764222c2266726f6d223a22534232546164324a6279754c753368727946713139434871636b68555a6e4b6f5153635533556867744d77347135454266654479222c226c6f636174696f6e223a2266696c655f73797374656d222c226d6574686f64223a227265676973746572222c2273616c74223a223037613932633162303334363263643461636564363262373464353766363239222c2273616e64626f7848617368223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c2273657175656e6365223a322c2274696d657374616d70223a313736303030303030313030302c22746f223a224342326250567865754b4b474d654448676e4b7348783846536e6e4c325154316a67677250666e453773333172584b416956457a222c2274797065223a22636f6e74726163745f63616c6c222c2276657273696f6e223a317d",
+    "txid": "0fc00084c7608aca041b36d474e01b182ee5b19c8504216597ae46e5380cf467",
     "cosignature": {
-      "publickey": "0384cdfcb334a91b824fcae61ee479f49e643e6bdc6e0582c92669f339e312caec",
-      "signature": "30450220733106838f3e130410950c236b16b1d4a1a1bf36e9a8c4c138def85ae491d275022100dcffbf5fe527a93f138d431b8ad1ce196cf571461392c1bef3978506ee95d0ea"
+      "keysource": "key",
+      "publickey": [
+        "AMYU76SFZVLAJIJPKIFKMCKIAOECHTBO6QA72OYSVZXMZQ3MUY5TK"
+      ],
+      "scheme": "secp256k1",
+      "signature": [
+        "GBCQEIIAUJTWMA2GKQOG3MSE3E3KB5HYIJ7DTF5NXH6Z74DW3TMNRJDHN63AEID4FUKJP7WQAVTJI67VULPW6XVGHXUU6MSBJKZDLTT6SCD35S5UVM"
+      ],
+      "signaturesource": "signature"
     },
-    "pendingTxId": "0ec448050150c2eece9919785bb21d4bc560cc131fc1b781a3ece04f9770fbb6"
+    "pendingTxId": "2ea23275d2679c4711f4cfa7ff67b8b824b2b7dae27bf9b99512d11ef4d5e213"
   },
   "walletFile": {
     "password": "Wallet-Vectors#2026",
-    "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
     "payload": {
-      "encrypted": "ExNazm9/7pH0LB+up4zoQWXYNMpQC3HJXZEmWJRflu+kVaLsgkW0daex4W2kxDnL7BWiQVqtkOMNeDSUsbszflke0DD59jkGapOd3iGmh/uppBfrtB5ia2frpMe4p7A+/09xIfUUch+8Ndk3",
-      "salt": "x9nm3nn9j6BVbsWqNowVvFaXXcB9tppgjVhT3I1ZyIg=",
-      "iv": "svl1nlx94RcWbLXs+Irk+A==",
-      "authTag": "is/HzqPxOTNi8kGsSq4r4A==",
+      "encrypted": "thLb6QZgi+houIbnYlNaf3Z0PwpKXbYONvmh7gbUX3raZ3p8P8HSV/rDRzXTOoVmeTor0Q8txcdmlqoWF4q4UUNf2Bh7Nd+wyQolrCCqoX6uCQtcxcS31xKiDxHZEibqe5kC7g5ukzclfbSzRieAWAmLSpNn1aOJ9gaR3+FsjxBjdcH2sZUnlhqUV92U1l2UdXGz1t5P1C1g0yeLiYVic8QfGugARDJ9zKxDrOlLiH3g75oNwtjRIEvygaVQTzje/BzAkaNexQY44g==",
+      "salt": "NhD6nC7EMaLNFR8twHwKmsYRAkDgDZKC+BJ78pEF2OQ=",
+      "iv": "m8moaECGxc9o6Xc0Ui8gkg==",
+      "authTag": "ugh7moKSursUx+wXTvzoiw==",
       "kdf": "scrypt",
       "kdfParams": {
         "N": 131072,
@@ -146,11 +222,11 @@
         "dkLen": 32
       }
     },
-    "keyPayload": {
-      "encrypted": "1BoDvE4x378pAF5YfrdzGjkR9oCXpiAcA/VBmFziK+72EUg4BDlmIDeYn7HUrZWcGmtBXHcpS/dX8oPiQghpIbrlgjbJltDoHhrfmJQd6uti",
-      "salt": "yiAU3O3jGMIvAl+7XU7aWifHgnEEX5GFjoN0fQDh9jI=",
-      "iv": "dv0bO5U7bwZolfFGkHmeuA==",
-      "authTag": "1SdVMmRA+1/Sr9FXUS8+fQ==",
+    "refusedPayload": {
+      "encrypted": "4oJs1rKu7B9Xnts6PUoIvvjPanAUJ3/znghN88cxnpWsHXbeq6Punw6pJMaJK/qzKpkAeRbfWJb8H/eFdxBugySPUgyKh7PbPdbuLuW4GR8ddDQntBYr9X2DIgGFawHwG31aBJzlmO8FlYv4",
+      "salt": "ERpJDOkPcIJXlJ/cfjOVwJ3so97wlt/UygSss16MqZE=",
+      "iv": "37fmDtRyCXsFsHoCdTRNTQ==",
+      "authTag": "EuaeDlLgz61ojKeYADlu8Q==",
       "kdf": "scrypt",
       "kdfParams": {
         "N": 131072,

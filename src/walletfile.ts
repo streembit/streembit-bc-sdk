@@ -3,7 +3,7 @@
  *
  * Layout (WalletData): { version: 1, encrypted, salt, iv, authTag (base64), network, createdAt,
  *   kdf: "scrypt", kdfParams: { N, r, p, dkLen }, metadata }
- * The encrypted payload is the UTF-8 JSON {"mnemonic": "..."}.
+ * The encrypted payload is the UTF-8 JSON {"mnemonic": "..."}, a BIP39 mnemonic of 24 words.
  * Key derivation: scrypt (RFC 7914) with the stored parameters; the 32-byte output is the AES key.
  * Cipher: AES-256-GCM, 16-byte IV, 16-byte tag.
  *
@@ -16,7 +16,6 @@
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { bytesToBase64, base64ToBytes, utf8ToBytes, bytesToUtf8, randomBytes } from './encoding';
 import { validateMnemonic, normalizeMnemonic } from './keys';
-import { getPublicKey, validateKeyPair } from './signing';
 import type { WalletMetadata } from './metadata';
 
 export const WALLET_VERSION = 1;
@@ -187,46 +186,6 @@ export async function createWalletFile(mnemonic: string, password: string, optio
     };
 }
 
-/** 64 lower-case hex characters of a valid secp256k1 private key, or throws. */
-function validPrivateKey(privateKeyHex: string): string {
-    const key = typeof privateKeyHex === 'string' ? privateKeyHex.trim().toLowerCase() : '';
-    if (!/^[0-9a-f]{64}$/.test(key)) {
-        throw new Error('Invalid private key');
-    }
-    let valid: boolean;
-    try {
-        valid = validateKeyPair(getPublicKey(key), key);
-    } catch {
-        throw new Error('Invalid private key');
-    }
-    if (!valid) {
-        throw new Error('Invalid private key');
-    }
-    return key;
-}
-
-/** Build a wallet.json document around a raw private key, for an officer's recorded key. Same layout and cipher as the mnemonic file; the payload is {"privateKey"}. */
-export async function createKeyFile(privateKeyHex: string, password: string, options: WalletFileOptions): Promise<WalletData> {
-    const privateKey = validPrivateKey(privateKeyHex);
-    const validation = validatePassword(password);
-    if (!validation.isValid) {
-        throw new Error(validation.error);
-    }
-    const enc = await aesEncryptScrypt(JSON.stringify({ privateKey }), password, options.kdfParams ?? DEFAULT_SCRYPT_PARAMS);
-    return {
-        version: WALLET_VERSION,
-        encrypted: enc.encrypted,
-        salt: enc.salt,
-        iv: enc.iv,
-        authTag: enc.authTag,
-        kdf: enc.kdf,
-        kdfParams: enc.kdfParams,
-        network: options.network,
-        createdAt: new Date().toISOString(),
-        metadata: { ...(options.metadata ?? {}), kind: 'key' }
-    };
-}
-
 /** Decrypt a wallet.json document and return its payload object. */
 async function openPayload(walletData: WalletData, password: string): Promise<Record<string, unknown>> {
     const validation = validatePassword(password);
@@ -242,15 +201,6 @@ async function openPayload(walletData: WalletData, password: string): Promise<Re
         throw new Error('Wallet file payload is not an object');
     }
     return payload as Record<string, unknown>;
-}
-
-/** Open a key file and return the private key (64 hex). */
-export async function openKeyFile(walletData: WalletData, password: string): Promise<string> {
-    const { privateKey } = await openPayload(walletData, password);
-    if (typeof privateKey !== 'string' || !privateKey) {
-        throw new Error('Wallet file does not contain a private key');
-    }
-    return validPrivateKey(privateKey);
 }
 
 /** Open a wallet.json document and return the mnemonic. */
@@ -272,17 +222,12 @@ export async function changeWalletPassword(walletData: WalletData, currentPasswo
         throw new Error(validation.error);
     }
     const payload = await openPayload(walletData, currentPassword);
-    let resealed: string;
-    if (typeof payload.mnemonic === 'string' && payload.mnemonic) {
-        if (!validateMnemonic(payload.mnemonic)) {
-            throw new Error('Invalid mnemonic phrase');
-        }
-        resealed = JSON.stringify({ mnemonic: payload.mnemonic });
-    } else if (typeof payload.privateKey === 'string' && payload.privateKey) {
-        resealed = JSON.stringify({ privateKey: validPrivateKey(payload.privateKey) });
-    } else {
-        throw new Error('Wallet file does not contain a mnemonic or a private key');
+    if (typeof payload.mnemonic !== 'string' || !payload.mnemonic) {
+        throw new Error('Wallet file does not contain a mnemonic');
     }
-    const enc = await aesEncryptScrypt(resealed, newPassword, kdfParams);
+    if (!validateMnemonic(payload.mnemonic)) {
+        throw new Error('Invalid mnemonic phrase');
+    }
+    const enc = await aesEncryptScrypt(JSON.stringify({ mnemonic: payload.mnemonic }), newPassword, kdfParams);
     return { ...walletData, encrypted: enc.encrypted, salt: enc.salt, iv: enc.iv, authTag: enc.authTag, kdf: enc.kdf, kdfParams: enc.kdfParams };
 }

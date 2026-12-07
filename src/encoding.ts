@@ -4,11 +4,13 @@
  * The bytes a wallet signs and hashes must be identical to the bytes the node signs and hashes.
  * Every function here defines those bytes; the node and every wallet use this module.
  *
- * Web APIs only (TextEncoder, TextDecoder, Web Crypto, String.prototype.normalize); runs in Node,
- * in the browser and in NW.js.
+ * The byte and text helpers (hex, Base32, Base64, UTF-8, concat, random bytes) exist once, in the crypto package
+ * streembit-bc-crypto; they are passed on from here, so a caller of the SDK needs no other package for them.
  */
 
-const HEX = '0123456789abcdef';
+import { bytesToHex, bytesToUtf8 } from 'streembit-bc-crypto';
+
+export { bytesToHex, hexToBytes, bytesToBase32, base32ToBytes, bytesToBase64, base64ToBytes, utf8ToBytes, bytesToUtf8, concat, randomBytes } from 'streembit-bc-crypto';
 
 export interface EncodeJSONOptions {
     asString?: boolean;
@@ -92,71 +94,6 @@ export function encodeDeterministicJSON(obj: unknown, options?: EncodeJSONOption
 export function decodeDeterministicJSON<T = any>(data: Uint8Array): T {
     const json = new TextDecoder().decode(data);
     return JSON.parse(json, bigIntReviver) as T;
-}
-
-/** Lowercase hex. */
-export function bytesToHex(bytes: Uint8Array): string {
-    let out = '';
-    for (let i = 0; i < bytes.length; i++) {
-        const b = bytes[i];
-        out += HEX[b >>> 4] + HEX[b & 0x0f];
-    }
-    return out;
-}
-
-export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
-    if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
-        throw new Error('Invalid hex string');
-    }
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16);
-    }
-    return bytes;
-}
-
-export function utf8ToBytes(str: string): Uint8Array<ArrayBuffer> {
-    return new TextEncoder().encode(str);
-}
-
-export function bytesToUtf8(bytes: Uint8Array): string {
-    return new TextDecoder().decode(bytes);
-}
-
-export function concat(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
-    const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
-    const result = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const arr of arrays) {
-        result.set(arr, offset);
-        offset += arr.length;
-    }
-    return result;
-}
-
-/** Standard base64 with padding, as Node's Buffer.toString('base64') produces. */
-export function bytesToBase64(bytes: Uint8Array): string {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-}
-
-export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-}
-
-/** Cryptographically secure random bytes from Web Crypto (globalThis.crypto in Node and in browsers). */
-export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
-    const out = new Uint8Array(length);
-    globalThis.crypto.getRandomValues(out);
-    return out;
 }
 
 /** Unsigned 32-bit integer as 4 little-endian bytes; the chain id in the creator signature preimage. */

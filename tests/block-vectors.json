@@ -1,6 +1,12 @@
 {
-  "privateKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
-  "publicKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
+  "key": {
+    "keysecret": "VKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKQQ",
+    "keysource": "key",
+    "publickey": [
+      "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+    ],
+    "scheme": "secp256k1"
+  },
   "creatorId": "zovolt",
   "cases": {
     "plain": {
@@ -9,14 +15,16 @@
         "0.01"
       ],
       "txids": [
-        "57d82f2d4485500e38cef7e957c379999a0bd079244bf6210e0f72fa1a7ce41b",
-        "33ee72bf15b3a7c496e376477b723c01508a7187777f4c65fce1c397c896484a"
+        "c959eba8c28b7cb3648f01debfa3666c652920f0caef5351a49f63b11ab492a8",
+        "a8536aa34d5d4d6a1d2d299b77cb1d19b783955661a2bd7f63209ea41786b4cd"
       ],
       "totalValue": "5.01",
-      "preimageHex": "390500007be7e5f1990100003537643832663264343438353530306533386365663765393537633337393939396130626430373932343462663632313065306637326661316137636534316233336565373262663135623361376334393665333736343737623732336330313530386137313837373737663463363566636531633339376338393634383461352e30317a6f766f6c7419397d18ebe97421d91d1c652a9a5f8cf648a46bbdfd6f5bd62e96b01d0d8aac49fc8aff48e8995d002638995102ab3460a5b2e0ca1ee272b2cc210c8bdb05c1",
-      "preimageHashHex": "72978c80447d38453bcaec1aaff3f2e091ce8e4fa022ae6d68fc47fc97625a9a",
-      "blockHash": "cc14617ef9a921482a099a16cb737ee1ad6c070537a90fdea63a020a125ee689",
-      "signature": "304402204c3bb0710dfab8b3a0a86cb1ceba9fb89d86edc0450344953ff87f848346d30c022070e926d8d8b2685a16473784a6031f12641b5ecfb1d034f75d03e91918f1401a",
+      "preimageHex": "390500007be7e5f1990100006339353965626138633238623763623336343866303164656266613336363663363532393230663063616566353335316134396636336231316162343932613861383533366161333464356434643661316432643239396237376362316431396237383339353536363161326264376636333230396561343137383662346364352e30317a6f766f6c7419397d18ebe97421d91d1c652a9a5f8cf648a46bbdfd6f5bd62e96b01d0d8aacbd47c4ca8f3df397e702f22af6ae4715a17a5210e695c83c43f677a06bab25bf",
+      "preimageHashHex": "06e18eb4bcae4ab59de00d6ba550b2661c18cad7b1d55c549bdc1908fc5c722d",
+      "blockHash": "6c645044e3f4ba3abf84f93026829117b1998b1819fa2ae04f44f95b58b00b8b",
+      "signature": [
+        "GBCAEIBGFHRWFNJ3ZQERYCAEKS647F77OABJ5ALAAE4VFPFII6LBBPUU7IBCA4KGH3P6NFBSM3EEOS47GZX6UFYP7F35DYDERQY5BYWQZDZVCIUR"
+      ],
       "block": {
         "header": {
           "chainId": 1337,
@@ -28,23 +36,37 @@
             "setNumber": 1,
             "parentHash": "19397d18ebe97421d91d1c652a9a5f8cf648a46bbdfd6f5bd62e96b01d0d8aac",
             "validatorId": "validator1",
-            "attestorPubKey": "02cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "keysource": "key",
+            "publickey": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG42"
+            ],
+            "scheme": "secp256k1",
             "verdicts": [
               {
-                "txid": "57d82f2d4485500e38cef7e957c379999a0bd079244bf6210e0f72fa1a7ce41b",
+                "txid": "c959eba8c28b7cb3648f01debfa3666c652920f0caef5351a49f63b11ab492a8",
                 "valid": true
               },
               {
-                "txid": "33ee72bf15b3a7c496e376477b723c01508a7187777f4c65fce1c397c896484a",
+                "txid": "a8536aa34d5d4d6a1d2d299b77cb1d19b783955661a2bd7f63209ea41786b4cd",
                 "valid": true
               }
             ],
-            "signature": "0d8ff22418651f456391b5c4c5640b9dca33d6175645b427d38c508373391b0e00"
+            "signature": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+            ],
+            "signaturesource": "signature"
           },
           "creatorApproval": {
             "creatorId": "zovolt",
-            "creatorPubKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-            "signature": "304402204c3bb0710dfab8b3a0a86cb1ceba9fb89d86edc0450344953ff87f848346d30c022070e926d8d8b2685a16473784a6031f12641b5ecfb1d034f75d03e91918f1401a"
+            "keysource": "key",
+            "publickey": [
+              "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+            ],
+            "scheme": "secp256k1",
+            "signature": [
+              "GBCAEIBGFHRWFNJ3ZQERYCAEKS647F77OABJ5ALAAE4VFPFII6LBBPUU7IBCA4KGH3P6NFBSM3EEOS47GZX6UFYP7F35DYDERQY5BYWQZDZVCIUR"
+            ],
+            "signaturesource": "signature"
           }
         },
         "transactions": [
@@ -65,8 +87,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           },
@@ -87,8 +116,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           }
@@ -100,13 +136,15 @@
         "0"
       ],
       "txids": [
-        "bb2c31af80e8c220111e87345383d99d3fe76d8242533376e1fdc0d3e30f972b"
+        "fc15da4b0038f3debbcafdcfb71a6860672f2c5069b54ee5da4f0fe9dfa08ab9"
       ],
       "totalValue": "0",
-      "preimageHex": "390500007be7e5f19901000062623263333161663830653863323230313131653837333435333833643939643366653736643832343235333333373665316664633064336533306639373262307a6f766f6c746036a4079b5feb3cc8b79234c3b271a7b583ede055c65d03f84141c03e661680cf2a8c1a2ae9e6ee0be9cbe28e5e18dcef3b0ff71e6decea11829193af05ca4c",
-      "preimageHashHex": "087eb7773f4891dca5c35843fcd5f50acd427751fc15842638ad0d0c3ede6119",
-      "blockHash": "fb467fd5120c3e5a63f329bc9fcf341c1b6e293f28f81f2c9ee6e58adacdb6c9",
-      "signature": "3045022100f5973c37a3bf36ae9089abc73b5ca8e77419b173f7ce1c55880d0bbd5447f69202203d81aaf222d36f04e4151da2546fd5f80921c15baf95fb446c0bd018d7d8565a",
+      "preimageHex": "390500007be7e5f19901000066633135646134623030333866336465626263616664636662373161363836303637326632633530363962353465653564613466306665396466613038616239307a6f766f6c746036a4079b5feb3cc8b79234c3b271a7b583ede055c65d03f84141c03e6616801ab29f2072b5f7102dd5b9ce67295f0883d3153fcd6e62fb58fe70c648920031",
+      "preimageHashHex": "1c1191d6e7164b474dcb32154046c092500c8df291d26f251ae120bfbd6f486b",
+      "blockHash": "1c6ae1f1f0eb4eb9dc814ac549ab15fb299d51188ecfc91a8e662e90634dfce2",
+      "signature": [
+        "GBCAEIDCBTUHQQTQSNNEQNFPBEWQCINURRYQ5ZOMQYCLEVI5KLWS27RRZYBCA3AWJJ2V7PPG73OOUTXWSBMAF4Q5ZHOXGLM3TXQ6BMZBDWTBNXVM"
+      ],
       "block": {
         "header": {
           "chainId": 1337,
@@ -118,19 +156,33 @@
             "setNumber": 2,
             "parentHash": "6036a4079b5feb3cc8b79234c3b271a7b583ede055c65d03f84141c03e661680",
             "validatorId": "validator1",
-            "attestorPubKey": "02cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "keysource": "key",
+            "publickey": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG42"
+            ],
+            "scheme": "secp256k1",
             "verdicts": [
               {
-                "txid": "bb2c31af80e8c220111e87345383d99d3fe76d8242533376e1fdc0d3e30f972b",
+                "txid": "fc15da4b0038f3debbcafdcfb71a6860672f2c5069b54ee5da4f0fe9dfa08ab9",
                 "valid": true
               }
             ],
-            "signature": "09e941b09e6f78927ce8854a2804b6ac00af33edf591302c45d50e57fbdf5ec000"
+            "signature": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+            ],
+            "signaturesource": "signature"
           },
           "creatorApproval": {
             "creatorId": "zovolt",
-            "creatorPubKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-            "signature": "3045022100f5973c37a3bf36ae9089abc73b5ca8e77419b173f7ce1c55880d0bbd5447f69202203d81aaf222d36f04e4151da2546fd5f80921c15baf95fb446c0bd018d7d8565a"
+            "keysource": "key",
+            "publickey": [
+              "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+            ],
+            "scheme": "secp256k1",
+            "signature": [
+              "GBCAEIDCBTUHQQTQSNNEQNFPBEWQCINURRYQ5ZOMQYCLEVI5KLWS27RRZYBCA3AWJJ2V7PPG73OOUTXWSBMAF4Q5ZHOXGLM3TXQ6BMZBDWTBNXVM"
+            ],
+            "signaturesource": "signature"
           }
         },
         "transactions": [
@@ -151,8 +203,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           }
@@ -164,13 +223,15 @@
         "0.00000001"
       ],
       "txids": [
-        "8f63aea692c3ac8faddaf23523710a923753353721ef2ad0bd9b18d7fd96034b"
+        "3b2ddf644a56e5dcb02aef7b09655c8dcfc4c788fea1299e29cf762a9a92a8ea"
       ],
       "totalValue": "0.00000001",
-      "preimageHex": "390500007be7e5f19901000038663633616561363932633361633866616464616632333532333731306139323337353333353337323165663261643062643962313864376664393630333462302e30303030303030317a6f766f6c74bfc764c3d05fe4db25c690cd80da5c8655219afb7ba16d0865bc15eaf54ea87ff6ff5ed7d5b4830e7621359668c5ec52b65c1896c1f34ef8d0a9e8407bf1af15",
-      "preimageHashHex": "69f6e33e60aa58a14a60ff61ca62cec783f604e49e0c6f78dbe35622a55de516",
-      "blockHash": "55db1bfdf61c36de5ce2d60d66ee56527a009040f6c81f4812034cc89dcf48f2",
-      "signature": "304402200bde5dce12a50a71db8a69d74e913a6c51fdbf654cdddf0b6597b6096cbab23102207921ee817bb89dc196ef221dbda53536c18f72a6ea6d40559a6434f0a98dba97",
+      "preimageHex": "390500007be7e5f19901000033623264646636343461353665356463623032616566376230393635356338646366633463373838666561313239396532396366373632613961393261386561302e30303030303030317a6f766f6c74bfc764c3d05fe4db25c690cd80da5c8655219afb7ba16d0865bc15eaf54ea87fd888e18280d7978f59ce1112452f7ddeb82b80efd3137d76f0baf87119bda41e",
+      "preimageHashHex": "9f0484429361581cf614aaf3156ea7fed0bdb40158d94b3d41ce8d6d255a5ba5",
+      "blockHash": "ebc1ce4ac78e5056d6498dec3e34230eb2f5a9355fa0ce0d5dbd6a8f7c14d810",
+      "signature": [
+        "GBCQEIIARIGLNBT4OZXCKZO64V6XUMP53GSCAWTASSJ5ESPR76CN45UFJINQEIAJPBAIXH7P7ZAXFKA7KCH7YUPGOBVR6IPBU2RCNF3NBGOAP7CDPA"
+      ],
       "block": {
         "header": {
           "chainId": 1337,
@@ -182,19 +243,33 @@
             "setNumber": 3,
             "parentHash": "bfc764c3d05fe4db25c690cd80da5c8655219afb7ba16d0865bc15eaf54ea87f",
             "validatorId": "validator1",
-            "attestorPubKey": "02cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "keysource": "key",
+            "publickey": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG42"
+            ],
+            "scheme": "secp256k1",
             "verdicts": [
               {
-                "txid": "8f63aea692c3ac8faddaf23523710a923753353721ef2ad0bd9b18d7fd96034b",
+                "txid": "3b2ddf644a56e5dcb02aef7b09655c8dcfc4c788fea1299e29cf762a9a92a8ea",
                 "valid": true
               }
             ],
-            "signature": "1b279e6e72a57011f5e94596b112e856e999d0248ac8e063c35e74c80622d09700"
+            "signature": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+            ],
+            "signaturesource": "signature"
           },
           "creatorApproval": {
             "creatorId": "zovolt",
-            "creatorPubKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-            "signature": "304402200bde5dce12a50a71db8a69d74e913a6c51fdbf654cdddf0b6597b6096cbab23102207921ee817bb89dc196ef221dbda53536c18f72a6ea6d40559a6434f0a98dba97"
+            "keysource": "key",
+            "publickey": [
+              "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+            ],
+            "scheme": "secp256k1",
+            "signature": [
+              "GBCQEIIARIGLNBT4OZXCKZO64V6XUMP53GSCAWTASSJ5ESPR76CN45UFJINQEIAJPBAIXH7P7ZAXFKA7KCH7YUPGOBVR6IPBU2RCNF3NBGOAP7CDPA"
+            ],
+            "signaturesource": "signature"
           }
         },
         "transactions": [
@@ -215,8 +290,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           }
@@ -228,13 +310,15 @@
         "1000000000000000000000"
       ],
       "txids": [
-        "c76b3a91f95c702b108c388cff578ab88ce20bc003537b9568ebdee662ce837b"
+        "65d527faa2c4419cc742c7cab4eaba630117a8e7841dcf33f3ad95b3267ede88"
       ],
       "totalValue": "1000000000000000000000",
-      "preimageHex": "390500007be7e5f19901000063373662336139316639356337303262313038633338386366663537386162383863653230626330303335333762393536386562646565363632636538333762313030303030303030303030303030303030303030307a6f766f6c745b96a770cb8ddb957b600db49d42bf8f5f0385f7129e8ae87b7b7893e348674a2cc5f18946c194949bab4014088bdcd29f0485837e62e7654e525a11a2a07b24",
-      "preimageHashHex": "e1256a44ddf7ab4b8bf1de750f5965e277db529d029020e3f9f0ffdadf1ab207",
-      "blockHash": "e496b831b41b3312af81faabe5d45c410e17ab5f01ed226e9d95ebad1d917f4d",
-      "signature": "3044022021103dd836f39a38c7cd70fab762f331252f1fdc8858264239f429d174274390022065d9419b7393faa2f906845f842f36d3c35699e7439b1bea79efe18ddcbd7616",
+      "preimageHex": "390500007be7e5f19901000036356435323766616132633434313963633734326337636162346561626136333031313761386537383431646366333366336164393562333236376564653838313030303030303030303030303030303030303030307a6f766f6c745b96a770cb8ddb957b600db49d42bf8f5f0385f7129e8ae87b7b7893e348674a2e06a924e42339217d4710c979f0ccdc5c44d008f0f9fc04abed8a777d9aac4c",
+      "preimageHashHex": "5e043500f359c8561859deb66ab3d496d06b750b7a6f2ba37fd81bcc701362c4",
+      "blockHash": "c2d8954c5e70fe645786fe954c4efe71e861fe193f27a2218f7321582b468b9c",
+      "signature": [
+        "GBCAEIDEJS7FQBPXVKDWGJL7OART2LKTZXLZVFB3P2ZYBLLU4AJ7D4MNIUBCAF4LIIKAYJ56WQPLIK5PUF3VR4BJLUJZXL4UIWENZFZMKKYWAG6C"
+      ],
       "block": {
         "header": {
           "chainId": 1337,
@@ -246,19 +330,33 @@
             "setNumber": 4,
             "parentHash": "5b96a770cb8ddb957b600db49d42bf8f5f0385f7129e8ae87b7b7893e348674a",
             "validatorId": "validator1",
-            "attestorPubKey": "02cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "keysource": "key",
+            "publickey": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG42"
+            ],
+            "scheme": "secp256k1",
             "verdicts": [
               {
-                "txid": "c76b3a91f95c702b108c388cff578ab88ce20bc003537b9568ebdee662ce837b",
+                "txid": "65d527faa2c4419cc742c7cab4eaba630117a8e7841dcf33f3ad95b3267ede88",
                 "valid": true
               }
             ],
-            "signature": "8ee8cf31196e7ec20d06b29d69fc23ee645c5d396eb4fce3b7885025eeaa5cee00"
+            "signature": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+            ],
+            "signaturesource": "signature"
           },
           "creatorApproval": {
             "creatorId": "zovolt",
-            "creatorPubKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-            "signature": "3044022021103dd836f39a38c7cd70fab762f331252f1fdc8858264239f429d174274390022065d9419b7393faa2f906845f842f36d3c35699e7439b1bea79efe18ddcbd7616"
+            "keysource": "key",
+            "publickey": [
+              "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+            ],
+            "scheme": "secp256k1",
+            "signature": [
+              "GBCAEIDEJS7FQBPXVKDWGJL7OART2LKTZXLZVFB3P2ZYBLLU4AJ7D4MNIUBCAF4LIIKAYJ56WQPLIK5PUF3VR4BJLUJZXL4UIWENZFZMKKYWAG6C"
+            ],
+            "signaturesource": "signature"
           }
         },
         "transactions": [
@@ -279,8 +377,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           }
@@ -294,15 +399,17 @@
         "0"
       ],
       "txids": [
-        "8f63aea692c3ac8faddaf23523710a923753353721ef2ad0bd9b18d7fd96034b",
-        "8c94676d800cbc696b974c79870a959a098e949fb62c8bde3dbab3c2a7c6a06f",
-        "d5839cf0136835294ecb7fc557fef187e3ed2e2aa6da97a63de82dced6230075"
+        "3b2ddf644a56e5dcb02aef7b09655c8dcfc4c788fea1299e29cf762a9a92a8ea",
+        "679871b4f69f994ae2dda896ecc375855dfc692e8851785cc17949f907e546d9",
+        "49e44d93a9c056bdb7b8adfcfc29fcfe739cee5ff992c3b81b711a2b321d4c04"
       ],
       "totalValue": "1000000000000000000000.00000001",
-      "preimageHex": "390500007be7e5f199010000386636336165613639326333616338666164646166323335323337313061393233373533333533373231656632616430626439623138643766643936303334623863393436373664383030636263363936623937346337393837306139353961303938653934396662363263386264653364626162336332613763366130366664353833396366303133363833353239346563623766633535376665663138376533656432653261613664613937613633646538326463656436323330303735313030303030303030303030303030303030303030302e30303030303030317a6f766f6c747196cb1632450f69c8c643c79431b013784b858ce882b64cd933ee3bc3aeac4d517b76c85d0b349eb4c7030b2c60d839dd307ef5a09fe7dbaf3fa84b460f1f30",
-      "preimageHashHex": "2eb1a9129947f71d268ca69693fb900a3db105c9c6cd39f9b7d9894cad1e9d02",
-      "blockHash": "d2efb5f7ae82423bcb752f4625dab19b2ed0976b744895b569f7efbbdfd7f568",
-      "signature": "3045022100fa6800effa42dd72b81c67355f0dc5efa9169b74c55ab77dc254eddd0ae99d940220158685d8c2bbdfaccfc7b7c9d77695ffb6853ab2abc05daa291eb8ddf55cabbd",
+      "preimageHex": "390500007be7e5f199010000336232646466363434613536653564636230326165663762303936353563386463666334633738386665613132393965323963663736326139613932613865613637393837316234663639663939346165326464613839366563633337353835356466633639326538383531373835636331373934396639303765353436643934396534346439336139633035366264623762386164666366633239666366653733396365653566663939326333623831623731316132623332316434633034313030303030303030303030303030303030303030302e30303030303030317a6f766f6c747196cb1632450f69c8c643c79431b013784b858ce882b64cd933ee3bc3aeac4d485824e3e8664ff357767aab52d3a0569a53e5622c21ffd6492a8f5dd694429f",
+      "preimageHashHex": "495f92832050e56ade3a05cb595a047b5e1ad5cecc80d60efb6a55f493cfd438",
+      "blockHash": "160f6e59a00ae857a76e5d64eb02e6c3f7e9bbd25d3344a84a549043e67e02aa",
+      "signature": [
+        "GBCAEIDBZUNLS3QX7B6NPC6IZ5X26N5E52XICL3UNIOMFAIEJQRPVC3TOMBCAG3DQVIS2NPX26G4NEY7BHFLZDVO3M3Y6H3FUWLCWXLVTJCP6WUX"
+      ],
       "block": {
         "header": {
           "chainId": 1337,
@@ -314,27 +421,41 @@
             "setNumber": 5,
             "parentHash": "7196cb1632450f69c8c643c79431b013784b858ce882b64cd933ee3bc3aeac4d",
             "validatorId": "validator1",
-            "attestorPubKey": "02cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "keysource": "key",
+            "publickey": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG42"
+            ],
+            "scheme": "secp256k1",
             "verdicts": [
               {
-                "txid": "8f63aea692c3ac8faddaf23523710a923753353721ef2ad0bd9b18d7fd96034b",
+                "txid": "3b2ddf644a56e5dcb02aef7b09655c8dcfc4c788fea1299e29cf762a9a92a8ea",
                 "valid": true
               },
               {
-                "txid": "8c94676d800cbc696b974c79870a959a098e949fb62c8bde3dbab3c2a7c6a06f",
+                "txid": "679871b4f69f994ae2dda896ecc375855dfc692e8851785cc17949f907e546d9",
                 "valid": true
               },
               {
-                "txid": "d5839cf0136835294ecb7fc557fef187e3ed2e2aa6da97a63de82dced6230075",
+                "txid": "49e44d93a9c056bdb7b8adfcfc29fcfe739cee5ff992c3b81b711a2b321d4c04",
                 "valid": true
               }
             ],
-            "signature": "04eb99a423f0988d6f63d8a48afd7c095cbf0bf817460540d071ad0ceb7076de00"
+            "signature": [
+              "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+            ],
+            "signaturesource": "signature"
           },
           "creatorApproval": {
             "creatorId": "zovolt",
-            "creatorPubKey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-            "signature": "3045022100fa6800effa42dd72b81c67355f0dc5efa9169b74c55ab77dc254eddd0ae99d940220158685d8c2bbdfaccfc7b7c9d77695ffb6853ab2abc05daa291eb8ddf55cabbd"
+            "keysource": "key",
+            "publickey": [
+              "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+            ],
+            "scheme": "secp256k1",
+            "signature": [
+              "GBCAEIDBZUNLS3QX7B6NPC6IZ5X26N5E52XICL3UNIOMFAIEJQRPVC3TOMBCAG3DQVIS2NPX26G4NEY7BHFLZDVO3M3Y6H3FUWLCWXLVTJCP6WUX"
+            ],
+            "signaturesource": "signature"
           }
         },
         "transactions": [
@@ -355,8 +476,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           },
@@ -377,8 +505,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           },
@@ -399,8 +534,15 @@
             },
             "signature": [
               {
-                "publickey": "03f2dafe376020f5c6d5a6a2429eb0b646e587e7296a8a308e1db9ddfe568a2f8e",
-                "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                "keysource": "key",
+                "publickey": [
+                  "APZNV7RXMAQPLRWVU2REFHVQWZDOLB7HFFVIUMEODW4537SWRIXY4"
+                ],
+                "scheme": "secp256k1",
+                "signature": [
+                  "ZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TONZXG43TON"
+                ],
+                "signaturesource": "signature"
               }
             ]
           }
@@ -408,5 +550,5 @@
       }
     }
   },
-  "note": "Regenerated with the SDK for the header with parentHash and the set attestation; the attestation signature is a placeholder, opaque to the SDK."
+  "note": "Generated with the SDK for the scheme secp256k1, keys and signatures in Base32: the creator approval is a real signature envelope; the transaction signatures and the attestation key and signature are placeholders, opaque to the SDK. The key is a public test value."
 }

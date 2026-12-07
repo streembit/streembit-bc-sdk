@@ -67,11 +67,26 @@ export function base58Decode(str: string): Uint8Array {
     return new Uint8Array(bytes);
 }
 
-/** [version][payload][4-byte checksum] to Base58. */
-export function base58checkEncode(version: number, payload: Uint8Array): string {
-    const data = new Uint8Array(1 + payload.length);
-    data[0] = version;
-    data.set(payload, 1);
+/** The version as versionLength bytes, the first byte high. */
+function versionBytes(version: number, versionLength: 1 | 2): Uint8Array {
+    if (versionLength !== 1 && versionLength !== 2) {
+        throw new Error('Version length must be 1 or 2 bytes');
+    }
+    if (!Number.isInteger(version) || version < 0 || version >= 256 ** versionLength) {
+        throw new Error(`Version must fit ${versionLength} byte(s)`);
+    }
+    return versionLength === 1 ? new Uint8Array([version]) : new Uint8Array([version >>> 8, version & 0xff]);
+}
+
+/**
+ * [version][payload][4-byte checksum] to Base58. The version is one byte, or two bytes with versionLength 2:
+ * a Streembit address has two version bytes, a Bitcoin address has one.
+ */
+export function base58checkEncode(version: number, payload: Uint8Array, versionLength: 1 | 2 = 1): string {
+    const prefix = versionBytes(version, versionLength);
+    const data = new Uint8Array(prefix.length + payload.length);
+    data.set(prefix);
+    data.set(payload, prefix.length);
 
     const checksum = doubleHash256(data).slice(0, 4);
 
@@ -82,20 +97,23 @@ export function base58checkEncode(version: number, payload: Uint8Array): string 
     return base58Encode(fullData);
 }
 
-/** Verifies the checksum and returns the payload without the version byte. */
-export function base58checkDecode(str: string): Uint8Array {
-    return base58checkDecodeWithVersion(str).payload;
+/** Verifies the checksum and returns the payload without the version byte or, with versionLength 2, the two version bytes. */
+export function base58checkDecode(str: string, versionLength: 1 | 2 = 1): Uint8Array {
+    return base58checkDecodeWithVersion(str, versionLength).payload;
 }
 
-export function base58checkDecodeWithVersion(str: string): { version: number; payload: Uint8Array } {
+export function base58checkDecodeWithVersion(str: string, versionLength: 1 | 2 = 1): { version: number; payload: Uint8Array } {
+    if (versionLength !== 1 && versionLength !== 2) {
+        throw new Error('Version length must be 1 or 2 bytes');
+    }
     const data = base58Decode(str);
 
-    if (data.length < 5) {
+    if (data.length < versionLength + 4) {
         throw new Error('Invalid Base58Check string: too short');
     }
 
-    const version = data[0];
-    const payload = data.slice(1, -4);
+    const version = versionLength === 1 ? data[0] : (data[0] << 8) | data[1];
+    const payload = data.slice(versionLength, -4);
     const checksum = data.slice(-4);
 
     const toHash = data.slice(0, -4);
