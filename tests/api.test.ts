@@ -528,7 +528,7 @@ describe('Multisig requests of the node', () => {
         hits.length = 0;
         assert.throws(() => api.fetchMultisigRequests({ ...SIGNER, keysource: 'location' }), /not resolved/);
         assert.throws(() => api.fetchMultisigRequests({ ...SIGNER, publickey: [] }));
-        assert.throws(() => api.fetchMultisigRequests(HYBRID_SIGNER), /not implemented/, 'a scheme whose provider is not implemented yet');
+        assert.throws(() => api.fetchMultisigRequests({ ...SIGNER, scheme: 'ml-dsa-87' }), /not implemented/, 'a scheme that is not implemented');
         assert.equal(hits.length, 0);
     });
 

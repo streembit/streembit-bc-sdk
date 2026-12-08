@@ -5,6 +5,8 @@
  *   kdf: "scrypt", kdfParams: { N, r, p, dkLen }, metadata }
  * The encrypted payload is the UTF-8 JSON {"mnemonic": "..."}, a BIP39 mnemonic of 24 words.
  * Key derivation: scrypt (RFC 7914) with the stored parameters; the 32-byte output is the AES key.
+ * Password: checked and derived from in its Unicode NFC form, so the same visible password opens the file
+ * whether its accented letters were typed or pasted precomposed or as a letter and a combining mark.
  * Cipher: AES-256-GCM, 16-byte IV, 16-byte tag.
  *
  * scrypt runs through @noble/hashes (pure JavaScript, audited) and AES-GCM through Web Crypto, in Node,
@@ -78,20 +80,26 @@ export const DEFAULT_SCRYPT_PARAMS: Readonly<ScryptParams> = Object.freeze({
 export const PASSWORD_MIN_LENGTH = 12;
 const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#^()_+=\-{}[\]|\\:;"'<>,.\/~`])/;
 
-/** Minimum 12 characters with a lowercase letter, an uppercase letter, a digit and a special character. */
+/** The password as it is checked and derived from: its Unicode NFC form. */
+function normalizePassword(password: string): string {
+    return password.normalize('NFC');
+}
+
+/** Minimum 12 characters with a lowercase letter, an uppercase letter, a digit and a special character, counted in the NFC form. */
 export function validatePassword(password: string): PasswordValidation {
     if (!password) {
         return { isValid: false, error: 'Password is required' };
     }
-    if (password.length < PASSWORD_MIN_LENGTH) {
+    const text = normalizePassword(password);
+    if (text.length < PASSWORD_MIN_LENGTH) {
         return { isValid: false, error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` };
     }
-    if (!PASSWORD_REGEX.test(password)) {
+    if (!PASSWORD_REGEX.test(text)) {
         const missing: string[] = [];
-        if (!/[a-z]/.test(password)) missing.push('lowercase letter');
-        if (!/[A-Z]/.test(password)) missing.push('uppercase letter');
-        if (!/\d/.test(password)) missing.push('number');
-        if (!/[@$!%*?&#^()_+=\-{}[\]|\\:;"'<>,.\/~`]/.test(password)) missing.push('special character');
+        if (!/[a-z]/.test(text)) missing.push('lowercase letter');
+        if (!/[A-Z]/.test(text)) missing.push('uppercase letter');
+        if (!/\d/.test(text)) missing.push('number');
+        if (!/[@$!%*?&#^()_+=\-{}[\]|\\:;"'<>,.\/~`]/.test(text)) missing.push('special character');
         return { isValid: false, error: `Password must contain at least one ${missing.join(', ')}` };
     }
     return { isValid: true };
@@ -109,10 +117,10 @@ function validateScryptParams(params: ScryptParams): void {
     }
 }
 
-/** The AES-256 key: scrypt of the password and salt with the given parameters. */
+/** The AES-256 key: scrypt of the UTF-8 bytes of the password's NFC form and the salt, with the given parameters. */
 export async function deriveKey(password: string, salt: Uint8Array, params: ScryptParams): Promise<Uint8Array<ArrayBuffer>> {
     validateScryptParams(params);
-    const key = await scryptAsync(utf8ToBytes(password), salt, { N: params.N, r: params.r, p: params.p, dkLen: params.dkLen, maxmem: 128 * params.r * (params.N + params.p + 1) + 1024 });
+    const key = await scryptAsync(utf8ToBytes(normalizePassword(password)), salt, { N: params.N, r: params.r, p: params.p, dkLen: params.dkLen, maxmem: 128 * params.r * (params.N + params.p + 1) + 1024 });
     return new Uint8Array(key);
 }
 

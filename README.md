@@ -24,10 +24,6 @@ come from `streembit-bc-crypto`. The node, the CLI and the wallets call the SDK 
 package's byte and text helpers and key strings, and translates between the shapes a transaction carries and
 the plain shapes the crypto package takes.
 
-Until the SDK is tested end to end, the two packages are taken from their folders beside this one
-(`"streembit-bc-types": "file:../streembit-bc-types"`, `"streembit-bc-crypto": "file:../streembit-bc-crypto"`);
-build each of them (`npm run build`) before `npm install` here.
-
 ## Installation
 
 ```bash
@@ -98,9 +94,10 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
 - **Unresolved envelopes.** An envelope whose key is a location (`keysource: 'location'`) or whose signature is
   a hash (`signaturesource: 'hash'`) has to be resolved by the caller first: `verify` throws for it and
   `validateTransactionSignatures` answers that it is not resolved.
-- **Schemes.** `secp256k1` is implemented. A scheme whose provider is not implemented in the crypto package
-  yet, such as `secp256k1+ml-dsa-65`, is refused with a message that says so: `validateTransactionSignatures`
-  answers "The signature scheme … is not implemented", and `isSchemeImplemented(scheme)` tells it beforehand.
+- **Schemes.** `secp256k1`, `secp256r1`, `ml-dsa-65` and `secp256k1+ml-dsa-65` are implemented. A scheme that
+  is not implemented in the crypto package yet, such as `ml-dsa-87`, is refused with a message that says so:
+  `validateTransactionSignatures` answers "The signature scheme … is not implemented", and
+  `isSchemeImplemented(scheme)` tells it beforehand.
   Which schemes a block accepts is the node's rule.
 
 ## Node address and read address
@@ -176,7 +173,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `block` | the block hash, the creator's block signature and its verification, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance |
 | `metadata` | the wallet file's record of handed-out addresses and labels |
-| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`) |
+| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`) |
 | `api` | the API client of the read mirror and the Accountable Node (separate entry point) |
 
 The wallet file carries its scrypt parameters, so a file written with any parameter set opens with any

@@ -28,7 +28,7 @@ import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
 import * as blake from 'blakejs';
 import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streembit-bc-crypto';
-import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
+import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
 import type { TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme } from 'streembit-bc-types';
 
 import * as W from '../src';
@@ -241,9 +241,8 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
 
         it('a scheme whose provider is not implemented yet says so; an unknown scheme is refused', () => {
             assert.ok(implementedSchemes().includes(SCHEME_SECP256K1));
-            assert.throws(() => W.createKeyPair(SCHEME_SECP256K1_MLDSA65), /not implemented yet for the scheme secp256k1\+ml-dsa-65/);
-            assert.throws(() => W.deriveFromSeed(W.hexToBytes(vectors.seed), SCHEME_SECP256K1_MLDSA65, 0, 0), /not implemented/);
-            assert.throws(() => W.createKeyPair(SCHEME_MLDSA65), /The signature scheme ml-dsa-65 is not implemented/);
+            assert.throws(() => W.createKeyPair(SCHEME_MLDSA87), /The signature scheme ml-dsa-87 is not implemented/);
+            assert.throws(() => W.deriveFromSeed(W.hexToBytes(vectors.seed), SCHEME_MLDSA87, 0, 0), /not implemented/);
             assert.throws(() => W.createKeyPair('none' as SignatureScheme), /is not implemented/);
             const key = publicKeyOf(vectors.accounts[0]);
             assert.ok(!W.isPublicKey({ ...key, scheme: SCHEME_SECP256K1_MLDSA65 }));
@@ -447,7 +446,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             await assert.rejects(W.sign(v.dataHex, { ...account.key, keysource: 'location' }), /not resolved/);
             await assert.rejects(W.sign(v.dataHex, { ...account.key, keysecret: account.privateKeyHex }), /Base32 of its 32 bytes/);
             await assert.rejects(W.sign(v.dataHex, { ...account.key, keysecret: '' }), /Base32 of its 32 bytes/);
-            await assert.rejects(W.sign(v.dataHex, { ...account.key, scheme: SCHEME_SECP256K1_MLDSA65 }), /not implemented/);
+            await assert.rejects(W.sign(v.dataHex, { ...account.key, scheme: SCHEME_MLDSA87 }), /not implemented/);
             await assert.rejects(W.sign(v.dataHex.toUpperCase(), account.key), /Invalid hex/);
             assert.throws(() => W.keyPairOf(account.privateKeyHex, SCHEME_SECP256K1), /Base32 of its 32 bytes/);
         });
@@ -697,6 +696,22 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             await assert.rejects(W.deriveKey('x', salt, { ...params, r: 0 }));
         });
 
+        it('derives from the NFC form of the password: precomposed and decomposed accents give the same key and open the same file', async () => {
+            const composed = 'Jelszó-Fájl#2026';
+            const decomposed = composed.normalize('NFD');
+            assert.notEqual(composed, decomposed, 'the two forms are different text');
+            assert.ok(W.validatePassword(decomposed).isValid);
+            const salt = W.randomBytes(32);
+            const params = { N: 2 ** 14, r: 8, p: 1, dkLen: 32 };
+            // OpenSSL scrypt of the UTF-8 bytes of the precomposed (NFC) form
+            const expected = scryptSync(Buffer.from(composed, 'utf8'), salt, 32, { N: params.N, r: params.r, p: params.p }).toString('hex');
+            assert.equal(hex(await W.deriveKey(decomposed, salt, params)), expected);
+            assert.equal(hex(await W.deriveKey(composed, salt, params)), expected);
+            const mnemonic = W.generateMnemonic();
+            const file = await W.createWalletFile(mnemonic, decomposed, { network: 'devnet', kdfParams: params });
+            assert.equal(await W.openWalletFile(file, composed), mnemonic);
+        });
+
         it('opens the payload encrypted by OpenSSL scrypt and AES-GCM with the default parameters', async () => {
             const v = vectors.walletFile;
             assert.equal(v.payload.kdf, W.WALLET_KDF);
@@ -786,7 +801,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
         it('another scheme identifier is rejected', async () => {
             const signature = await signed();
             assert.ok(W.verify(dataHex, envelopeOf(signature)));
-            for (const scheme of ['secp256k1+ml-dsa-65', 'ml-dsa-65', 'secp256k1-schnorr', 'SECP256K1', 'none', '']) {
+            for (const scheme of ['ml-dsa-87', 'secp256k1-schnorr', 'SECP256K1', 'none', '']) {
                 assert.ok(!W.verify(dataHex, envelopeOf(signature, account.key.publickey, scheme)), scheme);
                 const result = W.validateTransactionSignatures(transferWith(envelopeOf(signature, account.key.publickey, scheme)));
                 assert.ok(!result.valid, scheme);
@@ -794,9 +809,18 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
                 assert.equal(result.error, scheme === '' ? 'Signature 0: Missing scheme' : `Signature 0: The signature scheme "${scheme}" is not implemented`);
                 assert.ok(!W.validateTransactionAddressOwnership(transferWith(envelopeOf(signature, account.key.publickey, scheme))), scheme);
             }
+            // under another scheme that is implemented the key and the signature are not of that scheme: the signature is not valid
+            for (const scheme of ['secp256k1+ml-dsa-65', 'ml-dsa-65', 'secp256r1']) {
+                assert.ok(!W.verify(dataHex, envelopeOf(signature, account.key.publickey, scheme)), scheme);
+                const result = W.validateTransactionSignatures(transferWith(envelopeOf(signature, account.key.publickey, scheme)));
+                assert.ok(!result.valid, scheme);
+                assert.match(result.error!, /^Signature 0: Invalid signature for publickey /, scheme);
+                assert.ok(!W.validateTransactionAddressOwnership(transferWith(envelopeOf(signature, account.key.publickey, scheme))), scheme);
+            }
             assert.ok(W.isSchemeImplemented(SCHEME_SECP256K1));
-            assert.ok(!W.isSchemeImplemented(SCHEME_SECP256K1_MLDSA65), 'its provider is in place, its functions are still to come');
-            assert.ok(!W.isSchemeImplemented(SCHEME_MLDSA65));
+            assert.ok(W.isSchemeImplemented(SCHEME_SECP256K1_MLDSA65));
+            assert.ok(W.isSchemeImplemented(SCHEME_MLDSA65));
+            assert.ok(!W.isSchemeImplemented(SCHEME_MLDSA87), 'a listed scheme that has no provider');
             assert.ok(!W.isSchemeImplemented('none' as SignatureScheme));
             // a bad signature of an implemented scheme keeps its own text
             assert.match(W.validateTransactionSignatures({ ...transferWith(envelopeOf(signature)), amount: '1' }).error!, /Invalid signature for publickey/);
@@ -954,7 +978,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             // the same entries under two schemes are two signers, not one signer twice
             const twoSchemes = W.validateTransactionSignatures({ ...unsigned, signature: [expected[2], expected[3]] });
             assert.ok(!/Duplicate/.test(twoSchemes.error ?? ''));
-            assert.match(twoSchemes.error!, /The signature scheme "secp256k1\+ml-dsa-65" is not implemented/);
+            assert.match(twoSchemes.error!, /^Signature 1: Invalid signature for publickey /);
             // the order is checked among envelopes of implemented schemes
             const secondKey = [vectors.accounts[1].key.publickey[0], k].sort();
             assert.match(W.validateTransactionSignatures({ ...unsigned, signature: [make('secp256k1', [secondKey[1]]), make('secp256k1', [secondKey[0]])] }).error!, /ascending order/);

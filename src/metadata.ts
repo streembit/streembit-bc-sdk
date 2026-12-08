@@ -20,12 +20,12 @@ export interface KnownAddressIndex {
 /** Address lookup searches past the last tracked index by this many addresses (BIP44 gap limit). */
 export const ADDRESS_GAP_LIMIT = 20;
 
-/** Account indexes tracked in the metadata; account 0 when none is tracked. */
+/**
+ * Account indexes tracked in the metadata, account 0 always among them: its index 0 is the wallet's own address,
+ * handed out from the start, also when the first address handed out later is of another account.
+ */
 export function trackedAccounts(metadata: WalletMetadata | undefined): number[] {
-    const accounts = new Set<number>(Object.keys(metadata?.lastUsedAddress || {}).map(Number));
-    if (accounts.size === 0) {
-        accounts.add(0);
-    }
+    const accounts = new Set<number>([0, ...Object.keys(metadata?.lastUsedAddress || {}).map(Number)]);
     return Array.from(accounts).sort((a, b) => a - b);
 }
 
