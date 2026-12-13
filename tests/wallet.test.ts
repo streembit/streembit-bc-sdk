@@ -14,6 +14,10 @@
  * The secp256k1 keys of section 9 of the signature and address specification are written out below (SPEC) and
  * compared with the vectors and with src/. The signature cases are the last group of tests.
  *
+ * The scheme ed25519, the scheme of a new wallet, has its own section of the vectors: the secret of an address by
+ * SLIP-0010 written out on node:crypto, the public key and the signature by @noble/curves. Its signatures are
+ * deterministic, so the signature and the transaction id are compared as they are.
+ *
  * Optional: WALLET_TEST_MNEMONIC and WALLET_TEST_ADDRESS (account 0, index 0, as printed by the CLI
  * wallet) compare this implementation with a real wallet.
  */
@@ -28,7 +32,8 @@ import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
 import * as blake from 'blakejs';
 import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streembit-bc-crypto';
-import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
+import { ed25519 as nobleEd25519 } from '@noble/curves/ed25519.js';
+import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
 import type { TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme } from 'streembit-bc-types';
 
 import * as W from '../src';
@@ -63,6 +68,7 @@ interface Vectors {
     signature: { dataHex: string; envelope: TransactionSignature };
     transfer: { tx: TransferTransaction; preimageHex: string; txid: string };
     contractCall: { tx: ContractCallTransaction; preimageHex: string; txid: string; cosignature: TransactionSignature; pendingTxId: string };
+    ed25519: { scheme: string; accounts: VectorAccount[]; signature: { dataHex: string; envelope: TransactionSignature }; transfer: { tx: TransferTransaction; preimageHex: string; txid: string } };
     walletFile: { password: string; mnemonic: string; payload: W.EncryptedPayload; refusedPayload: W.EncryptedPayload };
 }
 
@@ -297,7 +303,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.throws(() => W.seedFromMnemonic(SPEC.refusedMnemonic), /Invalid mnemonic phrase/);
             assert.throws(() => W.deriveAccount(SPEC.refusedMnemonic, SCHEME_SECP256K1), /Invalid mnemonic phrase/);
             await assert.rejects(W.createWalletFile(SPEC.refusedMnemonic, vectors.walletFile.password, { network: 'devnet' }), /Invalid mnemonic phrase/);
-            const sealed: W.WalletData = { version: 1, ...vectors.walletFile.refusedPayload, network: 'devnet', createdAt: new Date().toISOString(), metadata: {} };
+            const sealed: W.WalletData = { version: 1, ...vectors.walletFile.refusedPayload, network: 'devnet', scheme: SCHEME_ED25519, createdAt: new Date().toISOString(), metadata: {} };
             await assert.rejects(W.openWalletFile(sealed, vectors.walletFile.password), /Invalid mnemonic phrase/);
         });
 
@@ -716,7 +722,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             const v = vectors.walletFile;
             assert.equal(v.payload.kdf, W.WALLET_KDF);
             assert.deepEqual(v.payload.kdfParams, W.DEFAULT_SCRYPT_PARAMS);
-            const file: W.WalletData = { version: 1, ...v.payload, network: 'devnet', createdAt: new Date().toISOString(), metadata: {} };
+            const file: W.WalletData = { version: 1, ...v.payload, network: 'devnet', scheme: SCHEME_ED25519, createdAt: new Date().toISOString(), metadata: {} };
             assert.equal(await W.openWalletFile(file, v.password), v.mnemonic);
         });
 
@@ -754,6 +760,168 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             await assert.rejects(W.openWalletFile({ ...file, ...bad }, password), /Invalid mnemonic phrase/);
             const none = await W.aesEncryptScrypt(JSON.stringify({ other: 1 }), password, { N: 2 ** 14, r: 8, p: 1, dkLen: 32 });
             await assert.rejects(W.openWalletFile({ ...file, ...none }, password), /does not contain a mnemonic/);
+        });
+
+        it('records the scheme of the wallet beside the network: ed25519 for a new or restored wallet, or the scheme given', async () => {
+            const password = 'Wallet-File#2026';
+            const kdfParams = { N: 2 ** 14, r: 8, p: 1, dkLen: 32 };
+            assert.equal(W.DEFAULT_WALLET_SCHEME, SCHEME_ED25519);
+            assert.equal(W.DEFAULT_WALLET_SCHEME, 'ed25519');
+            assert.ok(W.isSchemeImplemented(W.DEFAULT_WALLET_SCHEME));
+            const file = await W.createWalletFile(vectors.mnemonic, password, { network: 'devnet', kdfParams });
+            assert.equal(file.scheme, 'ed25519');
+            assert.equal((file.metadata as Record<string, unknown>).scheme, undefined, 'not in the metadata');
+            const stored = JSON.parse(JSON.stringify(file)) as W.WalletData;
+            assert.equal(stored.scheme, 'ed25519');
+            assert.equal(await W.openWalletFile(stored, password), vectors.mnemonic);
+            // the wallet's first address is the address of the file's scheme
+            const seed = W.seedFromMnemonic(await W.openWalletFile(stored, password));
+            assert.equal(W.deriveFromSeed(seed, stored.scheme, 0, 0).address, vectors.ed25519.accounts[0].address);
+            // a wallet of another scheme says so when its file is made
+            const other = await W.createWalletFile(vectors.mnemonic, password, { network: 'devnet', scheme: SCHEME_SECP256K1, kdfParams });
+            assert.equal(other.scheme, 'secp256k1');
+            assert.equal(W.deriveFromSeed(seed, other.scheme, 0, 0).address, vectors.accounts[0].address);
+            // a new password keeps the scheme
+            assert.equal((await W.changeWalletPassword(other, password, 'Another-Pass#2027', kdfParams)).scheme, 'secp256k1');
+            assert.equal((await W.changeWalletPassword(file, password, 'Another-Pass#2027', kdfParams)).scheme, 'ed25519');
+        });
+
+        it('refuses a file without a scheme and a scheme that is not implemented', async () => {
+            const password = 'Wallet-File#2026';
+            const kdfParams = { N: 2 ** 14, r: 8, p: 1, dkLen: 32 };
+            const file = await W.createWalletFile(vectors.mnemonic, password, { network: 'devnet', kdfParams });
+            const { scheme: _scheme, ...without } = file;
+            await assert.rejects(W.openWalletFile(without as unknown as W.WalletData, password), /does not contain a signature scheme/);
+            await assert.rejects(W.changeWalletPassword(without as unknown as W.WalletData, password, 'Another-Pass#2027', kdfParams), /does not contain a signature scheme/);
+            await assert.rejects(W.openWalletFile({ ...file, scheme: '' as SignatureScheme }, password), /does not contain a signature scheme/);
+            await assert.rejects(W.openWalletFile({ ...file, scheme: SCHEME_MLDSA87 }, password), /The signature scheme "ml-dsa-87" of the wallet is not implemented/);
+            await assert.rejects(W.openWalletFile({ ...file, scheme: 'none' as SignatureScheme }, password), /is not implemented/);
+            await assert.rejects(W.createWalletFile(vectors.mnemonic, password, { network: 'devnet', scheme: SCHEME_MLDSA87, kdfParams }), /is not implemented/);
+        });
+    });
+
+    describe('ed25519, the scheme of a new wallet', () => {
+        const e = vectors.ed25519;
+        const seed = W.hexToBytes(vectors.seed);
+
+        it('derives the vector accounts at the path hardened at every level', () => {
+            assert.equal(e.scheme, SCHEME_ED25519);
+            assert.deepEqual(e.accounts.map(a => a.path), ["m/44'/19640701'/0'/0'/0'", "m/44'/19640701'/0'/0'/1'", "m/44'/19640701'/1'/0'/0'"]);
+            for (const expected of e.accounts) {
+                const account = W.deriveFromSeed(seed, SCHEME_ED25519, expected.account, expected.index);
+                assert.deepEqual(account, { ...expected.key, address: expected.address });
+                assert.deepEqual(W.deriveAccount(vectors.mnemonic, SCHEME_ED25519, expected.account, expected.index), account);
+                const only = W.deriveAddressOnly(seed, SCHEME_ED25519, expected.account, expected.index);
+                assert.deepEqual(only, { ...publicKeyOf(expected), address: expected.address });
+                assert.equal(expected.key.keysecret, b32(Buffer.from(expected.privateKeyHex, 'hex')));
+                assert.equal(expected.key.keysecret.length, 52);
+                assert.deepEqual(expected.key.publickey, [b32(Buffer.from(expected.publicKeyHex, 'hex'))]);
+                assert.equal(expected.key.publickey[0].length, 52);
+                assert.equal(expected.publicKeyHex.length, 64, '32 bytes');
+                assert.deepEqual(W.keyPairOf(expected.key.keysecret, SCHEME_ED25519), expected.key);
+                assert.ok(W.isKeyPair(expected.key));
+                assert.equal(hex(W.publicKeyBytes(publicKeyOf(expected))), expected.publicKeyHex);
+                assert.equal(hex(nobleEd25519.getPublicKey(Buffer.from(expected.privateKeyHex, 'hex'))), expected.publicKeyHex);
+                assert.equal(expected.address.length, 52);
+                assert.ok(expected.address.startsWith('SB'));
+                assert.ok(W.isUserAddress(expected.address));
+                assert.ok(W.publicKeyOwnsAddress(expected.address, publicKeyOf(expected)));
+            }
+            assert.equal(new Set([...e.accounts, ...vectors.accounts].map(a => a.address)).size, 6, 'the two schemes give different addresses from the same phrase');
+        });
+
+        it('a user address commits to the scheme name ed25519, computed with blakejs', () => {
+            const account = e.accounts[0];
+            const scheme = Buffer.from('ed25519', 'utf8');
+            const preimage = Buffer.concat([Buffer.from('SB-ADDR', 'utf8'), Buffer.from([scheme.length]), scheme, Buffer.from(account.publicKeyHex, 'hex')]);
+            assert.equal(W.base58checkEncode(0xaa2b, blake2b256(preimage), 2), account.address);
+            assert.equal(W.createUserAddress(publicKeyOf(account)), account.address);
+        });
+
+        it('the key strings equal the vectors and read back to the key and its scheme', () => {
+            for (const account of e.accounts) {
+                assert.equal(W.encodePublicKey(publicKeyOf(account)), account.publicKeyString);
+                assert.equal(account.publicKeyString[0], 'P');
+                assert.deepEqual(W.decodePublicKey(account.publicKeyString), publicKeyOf(account));
+                assert.equal(W.encodeSecret(account.key), account.secretString);
+                assert.equal(account.secretString[0], 'S');
+                assert.deepEqual(W.decodeSecret(account.secretString), { keysecret: account.key.keysecret, scheme: SCHEME_ED25519 });
+            }
+        });
+
+        it('a signature made here equals the vector signature, made by @noble/curves, every time', async () => {
+            const v = e.signature;
+            const key = e.accounts[0].key;
+            assert.deepEqual(v.envelope.publickey, key.publickey);
+            assert.equal(v.envelope.signature.length, 1);
+            assert.equal(unb32(v.envelope.signature[0]).length, 64);
+            const envelope = await W.sign(v.dataHex, key);
+            assert.deepEqual(Object.keys(envelope), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
+            assert.deepEqual(envelope, v.envelope);
+            assert.deepEqual(await W.sign(v.dataHex, key), envelope, 'deterministic');
+            assert.ok(W.verify(v.dataHex, v.envelope));
+            assert.ok(nobleEd25519.verify(unb32(envelope.signature[0]), Buffer.from(v.dataHex, 'hex'), Buffer.from(e.accounts[0].publicKeyHex, 'hex'), { zip215: false }));
+            assert.ok(!W.verify(v.dataHex + '00', v.envelope));
+            assert.ok(!W.verify(v.dataHex, { ...v.envelope, publickey: e.accounts[1].key.publickey }));
+            assert.ok(!W.verify(v.dataHex, { ...v.envelope, scheme: SCHEME_SECP256K1 }));
+            const changed = unb32(v.envelope.signature[0]);
+            changed[0] ^= 0x01;
+            assert.ok(!W.verify(v.dataHex, { ...v.envelope, signature: [b32(changed)] }));
+        });
+
+        it('builds and signs the vector transfer to the same signature and the same transaction id', async () => {
+            const v = e.transfer;
+            const sender = e.accounts[0];
+            assert.equal(v.tx.from, sender.address);
+            assert.equal(v.tx.to, e.accounts[1].address);
+            const tx = W.buildTransferTx({ chainId: v.tx.chainId, version: v.tx.version, from: v.tx.from, to: v.tx.to, amount: v.tx.amount, asset: v.tx.asset, sequence: v.tx.sequence, timestamp: v.tx.timestamp, salt: v.tx.salt });
+            assert.equal(W.serializeForSigning(tx), v.preimageHex);
+            await W.signTransaction(tx, [sender.key]);
+            assert.deepEqual(tx, v.tx);
+            assert.equal(W.computeTxId(tx), v.txid);
+            assert.equal(W.computeTxId(v.tx), v.txid);
+            assert.equal(W.computeTxId(JSON.parse(W.txToString(tx)) as TransferTransaction), v.txid);
+            assert.ok(W.validateTransactionSignatures(v.tx).valid);
+            assert.ok(W.validateTransactionAddressOwnership(v.tx));
+            assert.ok(!W.txToString(tx).includes(sender.key.keysecret), 'the secret is not in the signed transaction');
+            await assert.rejects(W.signTransaction(W.buildTransferTx({ chainId: v.tx.chainId, version: v.tx.version, from: v.tx.from, to: v.tx.to, amount: '1', asset: AssetId.SBRIT, sequence: 1 }), [vectors.accounts[0].key]), /Signer does not control the from address/);
+        });
+    });
+
+    describe('the key pair of an address of the wallet', () => {
+        const seed = W.hexToBytes(vectors.seed);
+        const at = (scheme: SignatureScheme, accountIndex: number, addressIndex: number): W.DerivedAccount => W.deriveFromSeed(seed, scheme, accountIndex, addressIndex);
+
+        it('finds an address of a tracked account up to its last tracked index plus the gap limit', () => {
+            const first = at(SCHEME_ED25519, 0, 0);
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_ED25519, undefined, first.address), { ...first, accountIndex: 0, addressIndex: 0 });
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_ED25519, {}, first.address), { ...vectors.ed25519.accounts[0].key, address: vectors.ed25519.accounts[0].address, accountIndex: 0, addressIndex: 0 });
+            const atGap = at(SCHEME_ED25519, 0, W.ADDRESS_GAP_LIMIT);
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_ED25519, {}, atGap.address), { ...atGap, accountIndex: 0, addressIndex: W.ADDRESS_GAP_LIMIT });
+            const beyond = at(SCHEME_ED25519, 0, W.ADDRESS_GAP_LIMIT + 1);
+            assert.equal(W.findWalletAccount(seed, SCHEME_ED25519, {}, beyond.address), null);
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 1 } }, beyond.address), { ...beyond, accountIndex: 0, addressIndex: W.ADDRESS_GAP_LIMIT + 1 });
+            // an account the metadata does not track is not searched
+            const second = at(SCHEME_ED25519, 1, 0);
+            assert.equal(W.findWalletAccount(seed, SCHEME_ED25519, {}, second.address), null);
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_ED25519, { lastUsedAddress: { 1: 0 } }, second.address), { ...second, accountIndex: 1, addressIndex: 0 });
+            assert.equal(W.findWalletAccount(seed, SCHEME_ED25519, {}, 'not an address'), null);
+        });
+
+        it('searches with the scheme of the wallet: an address of another scheme is not the wallet\'s', () => {
+            const ed = at(SCHEME_ED25519, 0, 0);
+            const k1 = at(SCHEME_SECP256K1, 0, 0);
+            assert.equal(W.findWalletAccount(seed, SCHEME_SECP256K1, {}, ed.address), null);
+            assert.equal(W.findWalletAccount(seed, SCHEME_ED25519, {}, k1.address), null);
+            assert.deepEqual(W.findWalletAccount(seed, SCHEME_SECP256K1, {}, k1.address), { ...vectors.accounts[0].key, address: vectors.accounts[0].address, accountIndex: 0, addressIndex: 0 });
+        });
+
+        it('findWalletAddress gives the same address and indexes without the secret', () => {
+            const third = at(SCHEME_ED25519, 0, 3);
+            const found = W.findWalletAddress(seed, SCHEME_ED25519, {}, third.address);
+            assert.deepEqual(found, { ...W.deriveAddressOnly(seed, SCHEME_ED25519, 0, 3), accountIndex: 0, addressIndex: 3 });
+            assert.deepEqual(Object.keys(found!).sort(), ['accountIndex', 'address', 'addressIndex', 'keysource', 'publickey', 'scheme']);
+            assert.equal(W.findWalletAddress(seed, SCHEME_ED25519, {}, at(SCHEME_ED25519, 1, 0).address), null);
         });
     });
 
@@ -810,7 +978,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
                 assert.ok(!W.validateTransactionAddressOwnership(transferWith(envelopeOf(signature, account.key.publickey, scheme))), scheme);
             }
             // under another scheme that is implemented the key and the signature are not of that scheme: the signature is not valid
-            for (const scheme of ['secp256k1+ml-dsa-65', 'ml-dsa-65', 'secp256r1']) {
+            for (const scheme of ['secp256k1+ml-dsa-65', 'ml-dsa-65', 'secp256r1', 'ed25519']) {
                 assert.ok(!W.verify(dataHex, envelopeOf(signature, account.key.publickey, scheme)), scheme);
                 const result = W.validateTransactionSignatures(transferWith(envelopeOf(signature, account.key.publickey, scheme)));
                 assert.ok(!result.valid, scheme);

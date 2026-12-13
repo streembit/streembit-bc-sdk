@@ -5,6 +5,10 @@
  * How the secret of a scheme is derived from the seed, its derivation path included, is the scheme's own rule in
  * the crypto package streembit-bc-crypto (deriveSecret of the scheme's provider). The SDK gives the coin type,
  * the account index and the address index. The mnemonic is handled with @scure/bip39.
+ *
+ * A wallet derives every key with one scheme, the scheme of its wallet file. findWalletAccount and
+ * findWalletAddress give the key pair, or the public key, of an address of the wallet: the search every client
+ * makes the same way, over the accounts the wallet's metadata tracks.
  */
 
 import * as bip39 from '@scure/bip39';
@@ -13,6 +17,8 @@ import { getCrypto } from 'streembit-bc-crypto';
 import type { SignatureScheme, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 import { createUserAddress } from './address';
 import { keyPairOf } from './signing';
+import { trackedAccounts, addressSearchBound } from './metadata';
+import type { WalletMetadata } from './metadata';
 
 /** Streembit coin type (unregistered; SLIP-44 registration is a prerequisite for device apps). */
 export const STREEMBIT_COIN_TYPE = 19640701;
@@ -31,6 +37,18 @@ export interface DerivedAccount extends TxSignParam {
 export interface DerivedAddress extends SignerPublicKey {
     /** user address of the public key */
     address: string;
+}
+
+/** The key pair of an address of a wallet, with the account and address index it is derived at */
+export interface WalletAccount extends DerivedAccount {
+    accountIndex: number;
+    addressIndex: number;
+}
+
+/** The public key of an address of a wallet, with the account and address index it is derived at; no secret */
+export interface WalletAddress extends DerivedAddress {
+    accountIndex: number;
+    addressIndex: number;
 }
 
 function requireIndexes(accountIndex: number, addressIndex: number): void {
@@ -84,4 +102,35 @@ export function deriveAccount(mnemonic: string, scheme: SignatureScheme, account
 export function deriveAddressOnly(seed: Uint8Array, scheme: SignatureScheme, accountIndex = 0, addressIndex = 0): DerivedAddress {
     const { keysource, publickey, scheme: derivedScheme, address } = deriveFromSeed(seed, scheme, accountIndex, addressIndex);
     return { keysource, publickey, scheme: derivedScheme, address };
+}
+
+/**
+ * The key pair of an address of the wallet, with its account and address index, or null when the address is not
+ * the wallet's. The search covers every account the metadata tracks, each from index 0 to its last tracked index
+ * plus the gap limit (addressSearchBound), so an address just beyond the tracked range is found too.
+ * @param seed The wallet's seed (seedFromMnemonic)
+ * @param scheme The scheme of the wallet's keys, the scheme field of its wallet file
+ * @param metadata The metadata of the wallet file
+ * @param address The address to find
+ */
+export function findWalletAccount(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined, address: string): WalletAccount | null {
+    for (const accountIndex of trackedAccounts(metadata)) {
+        const bound = addressSearchBound(metadata, accountIndex);
+        for (let addressIndex = 0; addressIndex <= bound; addressIndex++) {
+            const account = deriveFromSeed(seed, scheme, accountIndex, addressIndex);
+            if (account.address === address) {
+                return { ...account, accountIndex, addressIndex };
+            }
+        }
+    }
+    return null;
+}
+
+/** As findWalletAccount, for display and for the indexes of an address: the public key and the address, no secret is returned. */
+export function findWalletAddress(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined, address: string): WalletAddress | null {
+    const found = findWalletAccount(seed, scheme, metadata, address);
+    if (!found) {
+        return null;
+    }
+    return { keysource: found.keysource, publickey: found.publickey, scheme: found.scheme, address: found.address, accountIndex: found.accountIndex, addressIndex: found.addressIndex };
 }

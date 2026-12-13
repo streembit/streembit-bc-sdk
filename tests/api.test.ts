@@ -1,15 +1,19 @@
 /**
  * The API client against local HTTP servers that answer like the Accountable Node and a read mirror are
- * expected to, and the routing of each call to the node address or the read address.
+ * expected to, and the routing of each call to the node address or the read address. The last group is the
+ * address discovery of a wallet, against a mirror that reports chosen addresses as used.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
-import type { SignerPublicKey, SignatureEnvelope } from 'streembit-bc-types';
+import { SCHEME_ED25519, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { SignerPublicKey, SignatureEnvelope, SignatureScheme } from 'streembit-bc-types';
 
 import * as api from '../src/api';
+import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT } from '../src';
+import type { WalletMetadata } from '../src';
 
 const ACCOUNT = 'SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3';
 const CONTRACT = 'CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2';
@@ -556,5 +560,246 @@ describe('Multisig requests of the node', () => {
         const [record] = await api.fetchMultisigRequests(SIGNER);
         assert.equal(record.authorizedSigners[0].keysource, 'location');
         assert.equal(record.signatures[0].signaturesource, 'hash');
+    });
+});
+
+describe('Address discovery from the read mirror', () => {
+    const seed = hexToBytes('408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf705489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840');
+    const addressAt = (accountIndex: number, addressIndex: number, scheme: SignatureScheme = SCHEME_ED25519): string => deriveAddressOnly(seed, scheme, accountIndex, addressIndex).address;
+    let mirror: Server;
+    let node: Server;
+    let mirrorUrl = '';
+    /** What the mirror reports for an address; any other address is unused: balance 0, sequence 0 */
+    const used = new Map<string, { balance: string; sequence: number }>();
+    /** The addresses the mirror was asked for, in the order of the reads */
+    const asked: string[] = [];
+    const nodeHits: string[] = [];
+
+    /** The addresses of an account from index 0 to the last index, as discovery reads them */
+    const range = (accountIndex: number, last: number, scheme: SignatureScheme = SCHEME_ED25519): string[] => Array.from({ length: last + 1 }, (_, i) => addressAt(accountIndex, i, scheme));
+
+    async function listen(server: Server): Promise<string> {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        return `http://127.0.0.1:${address.port}`;
+    }
+
+    function arrange(entries: Array<[string, { balance: string; sequence: number }]>): void {
+        api.configureReadApi(mirrorUrl);
+        used.clear();
+        for (const [address, info] of entries) used.set(address, info);
+        asked.length = 0;
+        nodeHits.length = 0;
+    }
+
+    before(async () => {
+        mirror = createServer((req, res) => {
+            const address = decodeURIComponent((req.url || '').replace('/api/v1/accounts/', ''));
+            asked.push(address);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ address, ...(used.get(address) ?? { balance: '0', sequence: 0 }) }));
+        });
+        node = createServer((req, res) => {
+            nodeHits.push(`${req.method} ${req.url}`);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'ERR_INTERNAL', message: 'the node must not be asked' }));
+        });
+        mirrorUrl = await listen(mirror);
+        api.configureApi(await listen(node));
+    });
+
+    after(async () => {
+        api.configureReadApi('');
+        await new Promise<void>(resolve => mirror.close(() => resolve()));
+        await new Promise<void>(resolve => node.close(() => resolve()));
+    });
+
+    it('a wallet with no used address: the gap limit of addresses of account 0 is read and nothing is found', async () => {
+        arrange([]);
+        const result = await api.discoverAddresses(seed, SCHEME_ED25519);
+        assert.deepEqual(result, { addresses: [], metadata: {} });
+        assert.equal(ADDRESS_GAP_LIMIT, 20);
+        assert.deepEqual(asked, range(0, 19));
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('scans each account until the gap limit of unused addresses in a row, and the accounts until one has no used address', async () => {
+        arrange([
+            [addressAt(0, 0), { balance: '1.5', sequence: 0 }],
+            [addressAt(0, 19), { balance: '0', sequence: 4 }],
+            [addressAt(1, 2), { balance: '0.00000001', sequence: 1 }],
+            // account 2 has no used address, so account 3 is never read
+            [addressAt(3, 0), { balance: '7', sequence: 0 }]
+        ]);
+        const result = await api.discoverAddresses(seed, SCHEME_ED25519);
+        assert.deepEqual(result.addresses, [
+            { ...deriveAddressOnly(seed, SCHEME_ED25519, 0, 0), accountIndex: 0, addressIndex: 0, balance: '1.5', sequence: 0 },
+            { ...deriveAddressOnly(seed, SCHEME_ED25519, 0, 19), accountIndex: 0, addressIndex: 19, balance: '0', sequence: 4 },
+            { ...deriveAddressOnly(seed, SCHEME_ED25519, 1, 2), accountIndex: 1, addressIndex: 2, balance: '0.00000001', sequence: 1 }
+        ]);
+        assert.equal((result.addresses[0] as unknown as Record<string, unknown>).keysecret, undefined, 'no secret');
+        assert.deepEqual(result.metadata, { lastUsedAddress: { 0: 19, 1: 2 } });
+        // account 0 to index 19 + 20, account 1 to index 2 + 20, account 2 to index 19
+        assert.deepEqual(asked, [...range(0, 39), ...range(1, 22), ...range(2, 19)]);
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('an address at the gap limit after the last used one is not found; one before it is', async () => {
+        arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 21), { balance: '1', sequence: 0 }]]);
+        assert.deepEqual((await api.discoverAddresses(seed, SCHEME_ED25519)).addresses.map(a => a.addressIndex), [0]);
+        assert.deepEqual(asked, [...range(0, 20), ...range(1, 19)]);
+        arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 20), { balance: '1', sequence: 0 }]]);
+        const result = await api.discoverAddresses(seed, SCHEME_ED25519);
+        assert.deepEqual(result.addresses.map(a => a.addressIndex), [0, 20]);
+        assert.deepEqual(result.metadata, { lastUsedAddress: { 0: 20 } });
+    });
+
+    it('reads beyond the range the metadata tracks, keeps the rest of the metadata and does not change what it was given', async () => {
+        // account 1 is opened and has handed out two addresses, none of them used yet
+        const metadata: WalletMetadata = { kind: 'mnemonic', lastUsedAddress: { 0: 25, 1: 1 }, addressLabels: { [addressAt(0, 1)]: 'savings' } };
+        const snapshot = JSON.stringify(metadata);
+        arrange([[addressAt(0, 44), { balance: '2', sequence: 0 }]]);
+        const result = await api.discoverAddresses(seed, SCHEME_ED25519, metadata);
+        assert.deepEqual(result.addresses.map(a => [a.accountIndex, a.addressIndex]), [[0, 44]]);
+        assert.deepEqual(result.metadata, { kind: 'mnemonic', lastUsedAddress: { 0: 44, 1: 1 }, addressLabels: { [addressAt(0, 1)]: 'savings' } });
+        assert.deepEqual(asked, [...range(0, 64), ...range(1, 21)]);
+        assert.equal(JSON.stringify(metadata), snapshot);
+        // a tracked index above the highest used one stays
+        arrange([[addressAt(0, 0), { balance: '2', sequence: 0 }]]);
+        const kept = await api.discoverAddresses(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 30 } });
+        assert.deepEqual(kept.metadata, { lastUsedAddress: { 0: 30 } });
+        assert.deepEqual(asked, [...range(0, 50), ...range(1, 19)]);
+    });
+
+    it('discovers with the scheme of the wallet: the addresses of another scheme are other addresses', async () => {
+        arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 1, SCHEME_SECP256K1), { balance: '3', sequence: 0 }]]);
+        const k1 = await api.discoverAddresses(seed, SCHEME_SECP256K1);
+        assert.deepEqual(k1.addresses, [{ ...deriveAddressOnly(seed, SCHEME_SECP256K1, 0, 1), accountIndex: 0, addressIndex: 1, balance: '3', sequence: 0 }]);
+        assert.deepEqual(asked, [...range(0, 21, SCHEME_SECP256K1), ...range(1, 19, SCHEME_SECP256K1)]);
+        const ed = await api.discoverAddresses(seed, SCHEME_ED25519);
+        assert.deepEqual(ed.addresses.map(a => a.address), [addressAt(0, 0)]);
+    });
+
+    it('refuses while no read address is configured, and never asks the node', async () => {
+        arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }]]);
+        api.configureReadApi('');
+        await assert.rejects(api.discoverAddresses(seed, SCHEME_ED25519), (err: unknown) => err instanceof api.ApiError && /read API address is required/.test(err.message));
+        assert.deepEqual(asked, []);
+        assert.deepEqual(nodeHits, []);
+    });
+
+    describe('Accounts and addresses of a wallet, made in sequence', () => {
+        const refused = (reason: api.WalletRuleReason, accountIndex: number) => (err: unknown): boolean =>
+            err instanceof api.WalletRuleError && err.reason === reason && err.accountIndex === accountIndex;
+        /** The addresses of an account from one index down to another, as the gap rule reads them */
+        const down = (accountIndex: number, from: number, to: number): string[] => Array.from({ length: from - to + 1 }, (_, i) => addressAt(accountIndex, from - i));
+        const paid = { balance: '1', sequence: 0 };
+
+        it('hands out the next address of account 0, index 1 first, with no secret and without a read while the gap limit cannot be reached', async () => {
+            arrange([]);
+            const first = await api.nextWalletAddress(seed, SCHEME_ED25519, undefined, 0);
+            assert.deepEqual(first, { address: { ...deriveAddressOnly(seed, SCHEME_ED25519, 0, 1), accountIndex: 0, addressIndex: 1 }, metadata: { lastUsedAddress: { 0: 1 } } });
+            const second = await api.nextWalletAddress(seed, SCHEME_ED25519, first.metadata, 0);
+            assert.equal(second.address.addressIndex, 2);
+            assert.equal(second.address.address, addressAt(0, 2));
+            // index 19 is the last one a wallet with no used address gets
+            const last = await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 18 } }, 0);
+            assert.deepEqual(last.metadata, { lastUsedAddress: { 0: 19 } });
+            assert.deepEqual(asked, []);
+            assert.deepEqual(nodeHits, []);
+        });
+
+        it('refuses a new address while the gap limit of unused addresses lies after the last used one', async () => {
+            arrange([]);
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 19 } }, 0), refused('address-gap', 0));
+            assert.deepEqual(asked, down(0, 19, 0));
+            // the used address is 20 addresses back: 20 unused ones lie after it
+            arrange([[addressAt(0, 5), paid]]);
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0), refused('address-gap', 0));
+            assert.deepEqual(asked, down(0, 25, 6));
+        });
+
+        it('hands out a new address when a used address lies inside the gap limit, by balance or by sequence', async () => {
+            arrange([[addressAt(0, 0), paid]]);
+            const atLimit = await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 19 } }, 0);
+            assert.equal(atLimit.address.addressIndex, 20);
+            assert.deepEqual(asked, down(0, 19, 0));
+            arrange([[addressAt(0, 6), { balance: '0', sequence: 2 }]]);
+            const further = await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0);
+            assert.deepEqual(further.metadata, { lastUsedAddress: { 0: 26 } });
+            assert.deepEqual(asked, down(0, 25, 6));
+            // the newest address is used: one read is enough
+            arrange([[addressAt(0, 25), paid]]);
+            await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0);
+            assert.deepEqual(asked, [addressAt(0, 25)]);
+        });
+
+        it('refuses an address of an account that is not opened, without a read', async () => {
+            arrange([[addressAt(0, 0), paid]]);
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, {}, 1), refused('account-not-opened', 1));
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 3, 1: 0 } }, 4), refused('account-not-opened', 4));
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, {}, -1), refused('account-not-opened', -1));
+            assert.deepEqual(asked, []);
+        });
+
+        it('opens the accounts in their order, each only after the latest one has a used address', async () => {
+            arrange([]);
+            await assert.rejects(api.addWalletAccount(seed, SCHEME_ED25519, undefined), refused('account-not-used', 0));
+            assert.deepEqual(asked, [addressAt(0, 0)]);
+
+            arrange([[addressAt(0, 2), paid]]);
+            const one = await api.addWalletAccount(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 3 } });
+            assert.deepEqual(one, { address: { ...deriveAddressOnly(seed, SCHEME_ED25519, 1, 0), accountIndex: 1, addressIndex: 0 }, metadata: { lastUsedAddress: { 0: 3, 1: 0 } } });
+            assert.deepEqual(asked, range(0, 2));
+
+            // account 1 is the latest now and is empty: no account 2, but account 1 hands out addresses
+            asked.length = 0;
+            await assert.rejects(api.addWalletAccount(seed, SCHEME_ED25519, one.metadata), refused('account-not-used', 1));
+            assert.deepEqual(asked, [addressAt(1, 0)]);
+            const next = await api.nextWalletAddress(seed, SCHEME_ED25519, one.metadata, 1);
+            assert.deepEqual(next.metadata, { lastUsedAddress: { 0: 3, 1: 1 } });
+            assert.equal(next.address.address, addressAt(1, 1));
+
+            arrange([[addressAt(0, 2), paid], [addressAt(1, 1), { balance: '0', sequence: 1 }]]);
+            const two = await api.addWalletAccount(seed, SCHEME_ED25519, next.metadata);
+            assert.deepEqual(two.metadata, { lastUsedAddress: { 0: 3, 1: 1, 2: 0 } });
+            assert.equal(two.address.address, addressAt(2, 0));
+            assert.deepEqual(asked, range(1, 1));
+            assert.deepEqual(nodeHits, []);
+        });
+
+        it('what the two give is what discovery finds again from the seed alone', async () => {
+            arrange([[addressAt(0, 0), paid]]);
+            const account = await api.addWalletAccount(seed, SCHEME_ED25519, undefined);
+            let metadata = account.metadata;
+            for (let i = 0; i < 5; i++) metadata = (await api.nextWalletAddress(seed, SCHEME_ED25519, metadata, 1)).metadata;
+            assert.deepEqual(metadata, { lastUsedAddress: { 1: 5 } });
+            arrange([[addressAt(0, 0), paid], [addressAt(1, 5), { balance: '3', sequence: 0 }]]);
+            const found = await api.discoverAddresses(seed, SCHEME_ED25519);
+            assert.deepEqual(found.addresses.map(a => [a.accountIndex, a.addressIndex]), [[0, 0], [1, 5]]);
+            assert.deepEqual(found.metadata, { lastUsedAddress: { 0: 0, 1: 5 } });
+        });
+
+        it('keeps the rest of the metadata and does not change what it was given', async () => {
+            const metadata: WalletMetadata = { kind: 'mnemonic', lastUsedAddress: { 0: 1 }, addressLabels: { [addressAt(0, 1)]: 'fromAlice' } };
+            const snapshot = JSON.stringify(metadata);
+            arrange([[addressAt(0, 1), paid]]);
+            const address = await api.nextWalletAddress(seed, SCHEME_ED25519, metadata, 0);
+            assert.deepEqual(address.metadata, { kind: 'mnemonic', lastUsedAddress: { 0: 2 }, addressLabels: { [addressAt(0, 1)]: 'fromAlice' } });
+            const account = await api.addWalletAccount(seed, SCHEME_ED25519, metadata);
+            assert.deepEqual(account.metadata, { kind: 'mnemonic', lastUsedAddress: { 0: 1, 1: 0 }, addressLabels: { [addressAt(0, 1)]: 'fromAlice' } });
+            assert.equal(JSON.stringify(metadata), snapshot);
+        });
+
+        it('a read that fails is an ApiError, not a refusal, and the node is never asked', async () => {
+            arrange([[addressAt(0, 0), paid]]);
+            api.configureReadApi('');
+            const notARefusal = (err: unknown): boolean => err instanceof api.ApiError && !(err instanceof api.WalletRuleError) && /read API address is required/.test(err.message);
+            await assert.rejects(api.addWalletAccount(seed, SCHEME_ED25519, undefined), notARefusal);
+            await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 19 } }, 0), notARefusal);
+            assert.deepEqual(asked, []);
+            assert.deepEqual(nodeHits, []);
+        });
     });
 });

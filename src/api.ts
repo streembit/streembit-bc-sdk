@@ -89,6 +89,16 @@
  * sequence (ERR_INVALID_SEQUENCE) and name the one it expects in details.expected: the transaction is then
  * built and signed again with that sequence and submitted once more. submitWithSequenceRetry does both steps.
  *
+ * Address discovery: discoverAddresses finds the used addresses of a wallet with the account read, the same way
+ * for every client: the accounts in their order until one has no used address, each account until the gap limit
+ * of unused addresses in a row.
+ *
+ * Accounts and addresses of a wallet: addWalletAccount opens the next account and nextWalletAddress hands out the
+ * next address of an opened account. They are the only way to either, and they refuse what discovery could not
+ * find again: a new account while the latest one has no used address, and a new address while the gap limit of
+ * unused addresses lies after the last used one. A wallet restored from its recovery phrase alone therefore finds
+ * every used address. A refusal is a WalletRuleError.
+ *
  * A browser wallet calls the API from another origin, so the node answers with CORS headers for the
  * origins in its rest.corsOrigins configuration (GET and POST with a JSON body, including the preflight),
  * and the read mirror answers its GET routes with Access-Control-Allow-Origin: *.
@@ -106,6 +116,11 @@ import { ErrorCode } from 'streembit-bc-types';
 import type { StateDiffRole, ContractCallTransaction, TransactionSignature, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from './encoding';
 import { encodePublicKey } from './utility';
+import { Dec } from './decimal';
+import { deriveAddressOnly } from './keys';
+import type { DerivedAddress, WalletAddress } from './keys';
+import { ADDRESS_GAP_LIMIT, lastUsedIndex, trackedAccounts } from './metadata';
+import type { WalletMetadata } from './metadata';
 
 
 const ENDPOINTS = {
@@ -456,6 +471,160 @@ export function fetchAccount(address: string): Promise<AccountInfo> {
             sequence: expectNumber(body, 'sequence', 'account')
         };
     });
+}
+
+/** A used address of a wallet, as discoverAddresses found it: the public key and the address, where it is derived, and what the read address reported */
+export interface DiscoveredAddress extends DerivedAddress {
+    accountIndex: number;
+    addressIndex: number;
+    /** decimal string */
+    balance: string;
+    /** the account's current sequence */
+    sequence: number;
+}
+
+/** The answer of discoverAddresses */
+export interface DiscoveryResult {
+    /** the used addresses, in the order of their account index, then of their address index */
+    addresses: DiscoveredAddress[];
+    /** the metadata given, with the tracked range of each account extended to its highest used address; the wallet stores it in its file */
+    metadata: WalletMetadata;
+}
+
+/**
+ * The used addresses of a wallet, found on the read address. The one discovery of every client: the same seed and
+ * scheme give the same addresses, whichever client asks.
+ *
+ * An address is used when its balance is above 0 or its sequence is above 0. Accounts are scanned in their order,
+ * 0, 1, 2 and so on, and the scan ends at the first account that has no used address. An account is scanned from
+ * address index 0 until ADDRESS_GAP_LIMIT addresses in a row are unused beyond its highest used index and beyond
+ * the highest index the metadata tracks for it. The reads are made one after another.
+ * @param seed The wallet's seed (seedFromMnemonic)
+ * @param scheme The scheme of the wallet's keys, the scheme field of its wallet file
+ * @param metadata The metadata of the wallet file, when the wallet has one; it is not changed
+ * @returns The used addresses, and the metadata to store: a used address is tracked from then on
+ */
+export async function discoverAddresses(seed: Uint8Array, scheme: SignatureScheme, metadata?: WalletMetadata): Promise<DiscoveryResult> {
+    const addresses: DiscoveredAddress[] = [];
+    const lastUsedAddress: { [accountIndex: number]: number } = { ...(metadata?.lastUsedAddress || {}) };
+    for (let accountIndex = 0; ; accountIndex++) {
+        const tracked = lastUsedIndex(metadata, accountIndex);
+        let highestUsed = -1;
+        for (let addressIndex = 0; addressIndex <= Math.max(highestUsed, tracked) + ADDRESS_GAP_LIMIT; addressIndex++) {
+            const derived = deriveAddressOnly(seed, scheme, accountIndex, addressIndex);
+            const info = await fetchAccount(derived.address);
+            if (new Dec(info.balance).gt(0) || info.sequence > 0) {
+                addresses.push({ ...derived, accountIndex, addressIndex, balance: info.balance, sequence: info.sequence });
+                highestUsed = addressIndex;
+            }
+        }
+        if (highestUsed < 0) {
+            break;
+        }
+        if (highestUsed > tracked) {
+            lastUsedAddress[accountIndex] = highestUsed;
+        }
+    }
+    const updated: WalletMetadata = { ...(metadata || {}) };
+    if (Object.keys(lastUsedAddress).length > 0) {
+        updated.lastUsedAddress = lastUsedAddress;
+    }
+    return { addresses, metadata: updated };
+}
+
+/** Why addWalletAccount or nextWalletAddress refused */
+export type WalletRuleReason = 'account-not-used' | 'account-not-opened' | 'address-gap';
+
+/**
+ * A refusal of addWalletAccount or nextWalletAddress by a rule of the wallet. Nothing was handed out and the
+ * metadata is as it was. A read that failed is an ApiError, not this.
+ */
+export class WalletRuleError extends Error {
+    public readonly reason: WalletRuleReason;
+    /** The account the rule was applied to: the latest account for account-not-used, the account asked for otherwise. */
+    public readonly accountIndex: number;
+
+    constructor(message: string, reason: WalletRuleReason, accountIndex: number) {
+        super(message);
+        this.name = 'WalletRuleError';
+        this.reason = reason;
+        this.accountIndex = accountIndex;
+    }
+}
+
+/** A new address of a wallet with the metadata that records it; the wallet stores the metadata in its file */
+export interface NewWalletAddress {
+    /** the public key and the address, with its account and address index; no secret */
+    address: WalletAddress;
+    metadata: WalletMetadata;
+}
+
+/** Whether the read address reports the address as used: its balance is above 0 or its sequence is above 0. */
+async function isUsedAddress(address: string): Promise<boolean> {
+    const info = await fetchAccount(address);
+    return new Dec(info.balance).gt(0) || info.sequence > 0;
+}
+
+/** The highest address index handed out for an opened account; index 0 of an account is handed out when the account is opened. */
+function lastHandedOut(metadata: WalletMetadata | undefined, accountIndex: number): number {
+    return Math.max(0, lastUsedIndex(metadata, accountIndex));
+}
+
+function handOut(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined, accountIndex: number, addressIndex: number): NewWalletAddress {
+    return {
+        address: { ...deriveAddressOnly(seed, scheme, accountIndex, addressIndex), accountIndex, addressIndex },
+        metadata: { ...(metadata || {}), lastUsedAddress: { ...(metadata?.lastUsedAddress || {}), [accountIndex]: addressIndex } }
+    };
+}
+
+/**
+ * Opens the next account of a wallet and hands out its first address, index 0. The account is the one after the
+ * latest opened account; nobody names its number. It is refused (WalletRuleError, account-not-used) while the
+ * latest account has no used address, so the accounts of a wallet are always found in their order by
+ * discoverAddresses, whatever a restore from the recovery phrase knows.
+ * @param seed The wallet's seed (seedFromMnemonic)
+ * @param scheme The scheme of the wallet's keys, the scheme field of its wallet file
+ * @param metadata The metadata of the wallet file; it is not changed
+ * @returns The first address of the new account, and the metadata to store
+ */
+export async function addWalletAccount(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined): Promise<NewWalletAddress> {
+    const opened = trackedAccounts(metadata);
+    const latest = opened[opened.length - 1];
+    let used = false;
+    for (let addressIndex = 0; addressIndex <= lastHandedOut(metadata, latest) && !used; addressIndex++) {
+        used = await isUsedAddress(deriveAddressOnly(seed, scheme, latest, addressIndex).address);
+    }
+    if (!used) {
+        throw new WalletRuleError(`Account ${latest} has no used address yet: a new account can be added after it has received a payment`, 'account-not-used', latest);
+    }
+    return handOut(seed, scheme, metadata, latest + 1, 0);
+}
+
+/**
+ * Hands out the next address of an opened account of a wallet. It is refused (WalletRuleError) for an account that
+ * is not opened (account-not-opened: accounts are opened by addWalletAccount, account 0 is always opened), and
+ * when ADDRESS_GAP_LIMIT unused addresses already lie after the last used address of the account (address-gap),
+ * so every address handed out stays inside the range discoverAddresses reads.
+ * @param seed The wallet's seed (seedFromMnemonic)
+ * @param scheme The scheme of the wallet's keys, the scheme field of its wallet file
+ * @param metadata The metadata of the wallet file; it is not changed
+ * @param accountIndex An opened account of the wallet
+ * @returns The new address, and the metadata to store
+ */
+export async function nextWalletAddress(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined, accountIndex: number): Promise<NewWalletAddress> {
+    if (!trackedAccounts(metadata).includes(accountIndex)) {
+        throw new WalletRuleError(`Account ${accountIndex} is not an opened account of the wallet`, 'account-not-opened', accountIndex);
+    }
+    const last = lastHandedOut(metadata, accountIndex);
+    // the last ADDRESS_GAP_LIMIT addresses handed out, the newest first: one used address among them leaves room
+    let room = last < ADDRESS_GAP_LIMIT - 1;
+    for (let addressIndex = last; addressIndex > last - ADDRESS_GAP_LIMIT && addressIndex >= 0 && !room; addressIndex--) {
+        room = await isUsedAddress(deriveAddressOnly(seed, scheme, accountIndex, addressIndex).address);
+    }
+    if (!room) {
+        throw new WalletRuleError(`Account ${accountIndex} has ${ADDRESS_GAP_LIMIT} unused addresses after its last used one: a new address can be made after one of them has received a payment`, 'address-gap', accountIndex);
+    }
+    return handOut(seed, scheme, metadata, accountIndex, last + 1);
 }
 
 /** Most recent transactions of an address, newest first. From the read address. */

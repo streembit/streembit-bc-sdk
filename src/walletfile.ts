@@ -1,9 +1,13 @@
 /**
  * The encrypted wallet file, wallet.json version 1.
  *
- * Layout (WalletData): { version: 1, encrypted, salt, iv, authTag (base64), network, createdAt,
+ * Layout (WalletData): { version: 1, encrypted, salt, iv, authTag (base64), network, scheme, createdAt,
  *   kdf: "scrypt", kdfParams: { N, r, p, dkLen }, metadata }
  * The encrypted payload is the UTF-8 JSON {"mnemonic": "..."}, a BIP39 mnemonic of 24 words.
+ * Scheme: the signature scheme of the wallet's keys, written when the file is created and never changed. Every
+ * address of the wallet is derived with it, so every client that opens the file derives the same keys and
+ * addresses from the same phrase. A recovery phrase carries no scheme: a wallet restored from its phrase gets
+ * DEFAULT_WALLET_SCHEME unless the scheme of the wallet is given. A file without a scheme is refused.
  * Key derivation: scrypt (RFC 7914) with the stored parameters; the 32-byte output is the AES key.
  * Password: checked and derived from in its Unicode NFC form, so the same visible password opens the file
  * whether its accented letters were typed or pasted precomposed or as a letter and a combining mark.
@@ -16,12 +20,18 @@
  */
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
+import { SCHEME_ED25519 } from 'streembit-bc-types';
+import type { SignatureScheme } from 'streembit-bc-types';
 import { bytesToBase64, base64ToBytes, utf8ToBytes, bytesToUtf8, randomBytes } from './encoding';
 import { validateMnemonic, normalizeMnemonic } from './keys';
+import { isSchemeImplemented } from './signing';
 import type { WalletMetadata } from './metadata';
 
 export const WALLET_VERSION = 1;
 export const WALLET_KDF = 'scrypt';
+
+/** The signature scheme of a new wallet, and of a wallet restored from its phrase when no scheme is given */
+export const DEFAULT_WALLET_SCHEME: SignatureScheme = SCHEME_ED25519;
 
 const SALT_LENGTH = 32;
 const IV_LENGTH = 16;
@@ -54,12 +64,16 @@ export interface EncryptedPayload {
 export interface WalletData extends EncryptedPayload {
     version: number;
     network: string;
+    /** the signature scheme of the wallet's keys: every address of the wallet is derived with it */
+    scheme: SignatureScheme;
     createdAt: string;
     metadata: WalletMetadata;
 }
 
 export interface WalletFileOptions {
     network: string;
+    /** the signature scheme of the wallet's keys; DEFAULT_WALLET_SCHEME when left out */
+    scheme?: SignatureScheme;
     kdfParams?: ScryptParams;
     metadata?: WalletMetadata;
 }
@@ -170,11 +184,27 @@ export async function aesDecryptScrypt(encryptedData: EncryptedPayload, password
     return bytesToUtf8(new Uint8Array(plain));
 }
 
-/** Build a wallet.json document from a mnemonic; the phrase is validated and stored in its canonical form. */
+/** Throws unless the value is the name of a scheme a wallet's keys can be derived with here */
+function requireWalletScheme(scheme: unknown): asserts scheme is SignatureScheme {
+    if (typeof scheme !== 'string' || scheme.length === 0) {
+        throw new Error('Wallet file does not contain a signature scheme');
+    }
+    if (!isSchemeImplemented(scheme as SignatureScheme)) {
+        throw new Error(`The signature scheme "${scheme}" of the wallet is not implemented`);
+    }
+}
+
+/**
+ * Build a wallet.json document from a mnemonic, for a new wallet and for one restored from its phrase; the phrase
+ * is validated and stored in its canonical form. The file records the scheme of the wallet's keys: options.scheme,
+ * or DEFAULT_WALLET_SCHEME when none is given.
+ */
 export async function createWalletFile(mnemonic: string, password: string, options: WalletFileOptions): Promise<WalletData> {
     if (!validateMnemonic(mnemonic)) {
         throw new Error('Invalid mnemonic phrase');
     }
+    const scheme: unknown = options.scheme ?? DEFAULT_WALLET_SCHEME;
+    requireWalletScheme(scheme);
     const validation = validatePassword(password);
     if (!validation.isValid) {
         throw new Error(validation.error);
@@ -189,6 +219,7 @@ export async function createWalletFile(mnemonic: string, password: string, optio
         kdf: enc.kdf,
         kdfParams: enc.kdfParams,
         network: options.network,
+        scheme,
         createdAt: new Date().toISOString(),
         metadata: { ...(options.metadata ?? {}), kind: 'mnemonic' }
     };
@@ -203,6 +234,7 @@ async function openPayload(walletData: WalletData, password: string): Promise<Re
     if (!walletData || walletData.version !== WALLET_VERSION) {
         throw new Error(`Unsupported wallet version: ${walletData && walletData.version}`);
     }
+    requireWalletScheme(walletData.scheme);
     const decrypted = await aesDecryptScrypt(walletData, password);
     const payload = JSON.parse(decrypted) as unknown;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -211,7 +243,7 @@ async function openPayload(walletData: WalletData, password: string): Promise<Re
     return payload as Record<string, unknown>;
 }
 
-/** Open a wallet.json document and return the mnemonic. */
+/** Open a wallet.json document and return the mnemonic. The scheme of the wallet's keys is the scheme field of the document. */
 export async function openWalletFile(walletData: WalletData, password: string): Promise<string> {
     const { mnemonic } = await openPayload(walletData, password);
     if (typeof mnemonic !== 'string' || !mnemonic) {
@@ -223,7 +255,7 @@ export async function openWalletFile(walletData: WalletData, password: string): 
     return mnemonic;
 }
 
-/** Re-encrypt a wallet file under a new password, keeping network, createdAt and metadata. */
+/** Re-encrypt a wallet file under a new password, keeping network, scheme, createdAt and metadata. */
 export async function changeWalletPassword(walletData: WalletData, currentPassword: string, newPassword: string, kdfParams: Readonly<ScryptParams> = DEFAULT_SCRYPT_PARAMS): Promise<WalletData> {
     const validation = validatePassword(newPassword);
     if (!validation.isValid) {

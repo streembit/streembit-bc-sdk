@@ -1,8 +1,8 @@
 {
   "generatedBy": {
     "repository": "streembit-bc-sdk",
-    "version": "1.0.6",
-    "generatedAt": "2026-12-06T20:36:46.725Z"
+    "version": "1.0.8",
+    "generatedAt": "2026-12-13T18:48:48.536Z"
   },
   "chainId": 1337,
   "version": 1,
@@ -206,14 +206,120 @@
     },
     "pendingTxId": "2ea23275d2679c4711f4cfa7ff67b8b824b2b7dae27bf9b99512d11ef4d5e213"
   },
+  "ed25519": {
+    "scheme": "ed25519",
+    "accounts": [
+      {
+        "account": 0,
+        "index": 0,
+        "path": "m/44'/19640701'/0'/0'/0'",
+        "privateKeyHex": "870b42d9bd60b14eb83abc118495099d846d7f5e1e5ef0ada18de393fe2ceacd",
+        "publicKeyHex": "106337594dd420a40fb683f61cd24847c43265e744c89bd0209b5737d71f159a",
+        "key": {
+          "keysecret": "Q4FUFWN5MCYU5OB2XQIYJFIJTWCG2726DZPPBLNBRXRZH7RM5LGQ",
+          "keysource": "key",
+          "publickey": [
+            "CBRTOWKN2QQKID5WQP3BZUSII7CDEZPHITEJXUBATNLTPVY7CWNA"
+          ],
+          "scheme": "ed25519"
+        },
+        "address": "SB2zJMn1ownAuwMSrZUH8ygzo1EkYXddaXit9uQtwqKFUNap8GZZ",
+        "publicKeyString": "PAAQOZLEGI2TKMJZAAQBAYZXLFG5IIFEB63IH5Q42JEEPRBSMXTUJSE32AQJWVZX24PRLGSLA3Q4S",
+        "secretString": "SAAQOZLEGI2TKMJZAAQIOC2C3G6WBMKOXA5LYEMESUEZ3BDNP5PB4XXQVWQY3Y4T7YWOVTOI2HVNU"
+      },
+      {
+        "account": 0,
+        "index": 1,
+        "path": "m/44'/19640701'/0'/0'/1'",
+        "privateKeyHex": "31c1cf2d9afda8a7735b90d6d1d02e1b7cf97c818caf819717de69dcd3d66d9e",
+        "publicKeyHex": "d4215c694f6b510dac929c7cfbefb457f4bc2f16980eaf9dd865a0680b60190b",
+        "key": {
+          "keysecret": "GHA46LM27WUKO423SDLNDUBODN6PS7EBRSXYDFYX3ZU5ZU6WNWPA",
+          "keysource": "key",
+          "publickey": [
+            "2QQVY2KPNNIQ3LESTR6PX35UK72LYLYWTAHK7HOYMWQGQC3ADEFQ"
+          ],
+          "scheme": "ed25519"
+        },
+        "address": "SB3ZKZ7C1QhBjFvSNn5P8vs2VigAjgNKVtvNTLXdj5EMDcjTHWss",
+        "publicKeyString": "PAAQOZLEGI2TKMJZAAQNIIK4NFHWWUINVSJJY7H3562FP5F4F4LJQDVPTXMGLIDIBNQBSC5YEKVR4",
+        "secretString": "SAAQOZLEGI2TKMJZAAQDDQOPFWNP3KFHONNZBVWR2AXBW7HZPSAYZL4BS4L542O42PLG3HRHAE64E"
+      },
+      {
+        "account": 1,
+        "index": 0,
+        "path": "m/44'/19640701'/1'/0'/0'",
+        "privateKeyHex": "ba191d19372435ff81fef07aec3ec7fad2137141e1736f12e22f1529d9b054eb",
+        "publicKeyHex": "be6df6c96e67e91bf4fa8ddc229d0b6b0b289cad82d8dac9b35b4804cd704e3a",
+        "key": {
+          "keysecret": "XIMR2GJXEQ277AP66B5OYPWH7LJBG4KB4FZW6EXCF4KSTWNQKTVQ",
+          "keysource": "key",
+          "publickey": [
+            "XZW7NSLOM7URX5H2RXOCFHILNMFSRHFNQLMNVSNTLNEAJTLQJY5A"
+          ],
+          "scheme": "ed25519"
+        },
+        "address": "SB3TDrtcVeajwqqq8MCYKQeHWrj8eU4GhTPL6m7do3fXteqs9WdV",
+        "publicKeyString": "PAAQOZLEGI2TKMJZAAQL43PWZFXGP2I36T5I3XBCTUFWWCZITSWYFWG2ZGZVWSAEZVYE4OUSRGCXC",
+        "secretString": "SAAQOZLEGI2TKMJZAAQLUGI5DE3SINP7QH7PA6XMH3D7VUQTOFA6C43PCLRC6FJJ3GYFJ226CH3VS"
+      }
+    ],
+    "signature": {
+      "dataHex": "7b2261223a317d",
+      "envelope": {
+        "keysource": "key",
+        "publickey": [
+          "CBRTOWKN2QQKID5WQP3BZUSII7CDEZPHITEJXUBATNLTPVY7CWNA"
+        ],
+        "scheme": "ed25519",
+        "signature": [
+          "3PG5K52LQDNB6D3RRPWUMOVLIV22UK4KPLGTAQAZFB35RT2N3MTKZ56V57YVDSMTQWF5BYRM4Y63KLUN5V6TSMGSXENJXXBJTF6IMAY"
+        ],
+        "signaturesource": "signature"
+      }
+    },
+    "transfer": {
+      "tx": {
+        "version": 1,
+        "chainId": 1337,
+        "type": "transfer",
+        "from": "SB2zJMn1ownAuwMSrZUH8ygzo1EkYXddaXit9uQtwqKFUNap8GZZ",
+        "to": "SB3ZKZ7C1QhBjFvSNn5P8vs2VigAjgNKVtvNTLXdj5EMDcjTHWss",
+        "amount": "12.5",
+        "asset": "SBRIT",
+        "sequence": 1,
+        "timestamp": 1760000000000,
+        "salt": "3d7d348aa5e3f04f1eb34b3cfcd65e1b",
+        "fee": {
+          "amount": "0.01",
+          "asset": "SBRIT"
+        },
+        "signature": [
+          {
+            "keysource": "key",
+            "publickey": [
+              "CBRTOWKN2QQKID5WQP3BZUSII7CDEZPHITEJXUBATNLTPVY7CWNA"
+            ],
+            "scheme": "ed25519",
+            "signature": [
+              "HLSZTK6J5FXTGNFNWK3DJG6HQRVWSZVUK4I27J74E6SY5YNTI6R6BRF6BGSJYZ2HFWQYLK4EOC3G47W4PLU3YVH3OJYHDJKD7NUKSBQ"
+            ],
+            "signaturesource": "signature"
+          }
+        ]
+      },
+      "preimageHex": "7b22616d6f756e74223a2231322e35222c226173736574223a225342524954222c22636861696e4964223a313333372c2266726f6d223a225342327a4a4d6e316f776e4175774d53725a55483879677a6f31456b59586464615869743975517477714b46554e617038475a5a222c2273616c74223a223364376433343861613565336630346631656233346233636663643635653162222c2273657175656e6365223a312c2274696d657374616d70223a313736303030303030303030302c22746f223a225342335a4b5a3743315168426a4676534e6e355038767332566967416a674e4b5674764e544c58646a35454d44636a5448577373222c2274797065223a227472616e73666572222c2276657273696f6e223a317d",
+      "txid": "ccacdb34f85373c1bc469427943b0031af4a509d4c328d14de083c696d097af1"
+    }
+  },
   "walletFile": {
     "password": "Wallet-Vectors#2026",
     "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
     "payload": {
-      "encrypted": "thLb6QZgi+houIbnYlNaf3Z0PwpKXbYONvmh7gbUX3raZ3p8P8HSV/rDRzXTOoVmeTor0Q8txcdmlqoWF4q4UUNf2Bh7Nd+wyQolrCCqoX6uCQtcxcS31xKiDxHZEibqe5kC7g5ukzclfbSzRieAWAmLSpNn1aOJ9gaR3+FsjxBjdcH2sZUnlhqUV92U1l2UdXGz1t5P1C1g0yeLiYVic8QfGugARDJ9zKxDrOlLiH3g75oNwtjRIEvygaVQTzje/BzAkaNexQY44g==",
-      "salt": "NhD6nC7EMaLNFR8twHwKmsYRAkDgDZKC+BJ78pEF2OQ=",
-      "iv": "m8moaECGxc9o6Xc0Ui8gkg==",
-      "authTag": "ugh7moKSursUx+wXTvzoiw==",
+      "encrypted": "usdWhqRISpO+n3oiWBtarVtGjSvKtnrw94II4xqL6LZIrz8vNLfemb0EeNU/7o84o63n6/k13r5qE32UcmW8i5ipiglGdR4PUIvdpiIGmiep0nY5PRwh89qOF+6+1m4MCfPgu2JkJ9OvDI3QhEtM1HM5kUAOKWNJhR3j9/664j9sZaqedvUOvZ6n+6h0Q/9YJdevEB/nhbJgHzQh7/LM8diflxy3hikoDt8Kraut+e/Uqf/Ou0fVK8aOiQbbqTqQ93/LrP8WGP9/Eg==",
+      "salt": "R9Td9JZC5AanUVVUWz27lZVVUROP4Qa5xEvNkpluc4g=",
+      "iv": "AyE9U5PIv2r0AFGaWBb2bA==",
+      "authTag": "gb/m4DC5/58bolITJOy+vg==",
       "kdf": "scrypt",
       "kdfParams": {
         "N": 131072,
@@ -223,10 +329,10 @@
       }
     },
     "refusedPayload": {
-      "encrypted": "4oJs1rKu7B9Xnts6PUoIvvjPanAUJ3/znghN88cxnpWsHXbeq6Punw6pJMaJK/qzKpkAeRbfWJb8H/eFdxBugySPUgyKh7PbPdbuLuW4GR8ddDQntBYr9X2DIgGFawHwG31aBJzlmO8FlYv4",
-      "salt": "ERpJDOkPcIJXlJ/cfjOVwJ3so97wlt/UygSss16MqZE=",
-      "iv": "37fmDtRyCXsFsHoCdTRNTQ==",
-      "authTag": "EuaeDlLgz61ojKeYADlu8Q==",
+      "encrypted": "uth6VzcqZLI8owcUMsKRGtbB9Ik9Wb5xdyYKcxx/ITVbHle32BcyWH3aKAF9tp02tKmjekC7fHbWY+hffcEJR+x8rCtwqkrfEU8jSoLFO8RF2nTOBhDxLofL2bGYKwo5X+jZbhWCoUGxanun",
+      "salt": "IClmKW8ZZFvKNOqEIRtEb2kgyTQAKE5g6VDtr2hF3ss=",
+      "iv": "mFyClI6k1p5uGxeMaVPV5w==",
+      "authTag": "nkHYDxeyDpg/OxNpymsTxQ==",
       "kdf": "scrypt",
       "kdfParams": {
         "N": 131072,

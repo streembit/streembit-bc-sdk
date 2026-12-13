@@ -36,18 +36,18 @@ Node 26 or later is required, as in the other Streembit projects: the crypto pac
 ## Usage
 
 ```typescript
-import { AssetId, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { AssetId } from 'streembit-bc-types';
 import { generateMnemonic, seedFromMnemonic, deriveFromSeed, buildTransferTx, signTransaction, txToString, createWalletFile, openWalletFile } from 'streembit-bc-sdk';
 import { configureApi, configureReadApi, fetchStatus, fetchAccount, submitWithSequenceRetry } from 'streembit-bc-sdk/api';
 
-// Keys: derive the seed once per session, then accounts from it.
+// Wallet file (wallet.json version 1), stored wherever the wallet decides. It records the scheme of the wallet's keys: ed25519 for a new wallet.
 const mnemonic = generateMnemonic();
-const seed = seedFromMnemonic(mnemonic);
-const account = deriveFromSeed(seed, SCHEME_SECP256K1, 0, 0);   // the key pair and its address: { keysecret, keysource, publickey, scheme, address }
-
-// Wallet file (wallet.json version 1), stored wherever the wallet decides.
 const file = await createWalletFile(mnemonic, 'Correct-Horse#2026', { network: 'devnet' });
 const restored = await openWalletFile(file, 'Correct-Horse#2026');
+
+// Keys: derive the seed once per session, then accounts from it, with the scheme of the wallet file.
+const seed = seedFromMnemonic(restored);
+const account = deriveFromSeed(seed, file.scheme, 0, 0);   // the key pair and its address: { keysecret, keysource, publickey, scheme, address }
 
 // A transfer: chain id, version and the next sequence are read from the read mirror; the node receives the signed transaction only.
 configureReadApi('https://mirror.example.org');      // required: every read goes here
@@ -94,11 +94,66 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
 - **Unresolved envelopes.** An envelope whose key is a location (`keysource: 'location'`) or whose signature is
   a hash (`signaturesource: 'hash'`) has to be resolved by the caller first: `verify` throws for it and
   `validateTransactionSignatures` answers that it is not resolved.
-- **Schemes.** `secp256k1`, `secp256r1`, `ml-dsa-65` and `secp256k1+ml-dsa-65` are implemented. A scheme that
+- **Schemes.** `secp256k1`, `secp256r1`, `ed25519`, `ml-dsa-65` and `secp256k1+ml-dsa-65` are implemented. A scheme that
   is not implemented in the crypto package yet, such as `ml-dsa-87`, is refused with a message that says so:
   `validateTransactionSignatures` answers "The signature scheme … is not implemented", and
   `isSchemeImplemented(scheme)` tells it beforehand.
   Which schemes a block accepts is the node's rule.
+
+## One wallet in every client
+
+The same recovery phrase gives the same keys, the same addresses and the same discovered addresses in every
+client, because the three things that decide them are the SDK's and not the client's:
+
+```typescript
+import { DEFAULT_WALLET_SCHEME, createWalletFile, openWalletFile, seedFromMnemonic, findWalletAccount, findWalletAddress } from 'streembit-bc-sdk';
+import { discoverAddresses, nextWalletAddress, addWalletAccount, WalletRuleError } from 'streembit-bc-sdk/api';
+
+const file = await createWalletFile(mnemonic, password, { network });        // a new wallet, and a wallet restored from its phrase: file.scheme is DEFAULT_WALLET_SCHEME
+const seed = seedFromMnemonic(await openWalletFile(file, password));
+const found = await discoverAddresses(seed, file.scheme, file.metadata);     // { addresses, metadata }: the wallet stores found.metadata in its file
+const sender = findWalletAccount(seed, file.scheme, found.metadata, address);  // the key pair of an address of the wallet, or null
+const next = await nextWalletAddress(seed, file.scheme, found.metadata, 0);  // { address, metadata }: the next address of an opened account
+const account = await addWalletAccount(seed, file.scheme, next.metadata);    // { address, metadata }: the next account, with its first address
+```
+
+- **The scheme of the wallet.** A wallet derives every key with one signature scheme, and its wallet file records
+  it in the field `scheme`, beside `network`. A new wallet has `DEFAULT_WALLET_SCHEME`, which is `ed25519`. A
+  recovery phrase carries no scheme, so a wallet restored from its phrase has `DEFAULT_WALLET_SCHEME` too, unless
+  the client gives the scheme of the wallet: `createWalletFile(mnemonic, password, { network, scheme })`. A client
+  reads the scheme from the file and never states one of its own. A file without a scheme, or with a scheme that
+  is not implemented, is refused.
+- **Discovery.** `discoverAddresses(seed, scheme, metadata)` finds the used addresses of the wallet on the read
+  address. An address is used when its balance is above 0 or its sequence is above 0. The accounts are scanned in
+  their order, 0, 1, 2 and so on, until one has no used address; an account is scanned from address index 0 until
+  `ADDRESS_GAP_LIMIT` (20) addresses in a row are unused beyond its highest used index and beyond the highest index
+  the metadata tracks for it. It answers the used addresses, each with its account index, address index, balance
+  and sequence and without a secret, and the metadata with the tracked range of each account extended to its
+  highest used address. The metadata given is not changed; the wallet stores the one returned.
+- **The key pair of an address.** `findWalletAccount(seed, scheme, metadata, address)` gives the key pair of an
+  address of the wallet with its account and address index, or `null` when the address is not the wallet's. It
+  searches the accounts the metadata tracks, each up to its last tracked index plus the gap limit.
+  `findWalletAddress` is the same search without the secret, for display and for the indexes of an address.
+- **Accounts and addresses in sequence.** A wallet restored from its recovery phrase alone has to find every used
+  address, so no client can make an account or an address that discovery would not find again. There are two
+  operations and no other way to either; nobody, neither the user nor a client, names an account number to open.
+  - `addWalletAccount(seed, scheme, metadata)` opens the next account, the one after the latest, and hands out its
+    first address. It is refused while the latest account has no used address, so at most one account is empty
+    and it is the last one.
+  - `nextWalletAddress(seed, scheme, metadata, accountIndex)` hands out the next address of an opened account,
+    which the user picks from the accounts of the wallet. It is refused for an account that is not opened, and
+    when `ADDRESS_GAP_LIMIT` unused addresses already lie after the last used address of the account. A wallet
+    with no used address gets the addresses 1 to 19 of account 0; address 0 is its own from the start.
+
+  Both answer the address, with its account index, address index and public key and without a secret, and the
+  metadata to store; the metadata given is not changed. A refusal is a `WalletRuleError` with `reason`
+  (`account-not-used`, `account-not-opened` or `address-gap`) and `accountIndex`; a read that failed is an
+  `ApiError`. Discovery is run when a wallet is opened or refreshed, not only when it is restored: an address
+  handed out and not yet paid is listed once its payment has arrived.
+
+  A restore from the phrase gives every account that holds or held funds, every used address and the balance. It
+  does not give the labels of addresses, which are in the wallet file only, nor an empty last account, which
+  `addWalletAccount` opens again with the same addresses.
 
 ## Node address and read address
 
@@ -106,7 +161,7 @@ The API client calls two addresses, and both are required:
 
 | Address | Set by | Calls |
 |---|---|---|
-| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()` |
+| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()`; the address discovery of a wallet, `discoverAddresses(seed, scheme, metadata)`, and its next account and next address, `addWalletAccount` and `nextWalletAddress`, which read with `fetchAccount` |
 | node | `configureApi(url)`, read back with `apiBaseUrl()` | the submission of a signed transaction: `submitTransaction`, `submitWithSequenceRetry`; the faucet of a test network: `requestFaucet`; the multisig requests: `createMultisigRequest`, `fetchMultisigRequests`, `fetchMultisigRequest`, `sendMultisigSignature`, `submitMultisigRequest` |
 
 The read address is a read mirror; the node address is the Accountable Node. No read of the chain is sent to
@@ -166,15 +221,15 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `hashing` | Blake2b-256, SHA-256, RIPEMD-160, HASH160, double SHA-256, transaction salt |
 | `base58` | Base58 and Base58Check with one or two version bytes |
 | `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
-| `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`) |
+| `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`; for `ed25519`, by SLIP-0010: `m/44'/19640701'/<account>'/0'/<index>'`, hardened at every level). `findWalletAccount` and `findWalletAddress`: the key pair, or the public key, of an address of the wallet |
 | `signing` | signing and verifying for every scheme, through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; every signature is made with the context string `streembit`, which a scheme without a context ignores |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |
 | `transaction` | transfer and contract call builders, `serializeForSigning`, `computeTxId`, `validateAmount`; multisig: `getTxSignatures`, `signTransaction`, `combineTxWithSigs`, `validateTransactionSignatures`, `validateTransactionAddressOwnership`, `pendingTxId` |
 | `block` | the block hash, the creator's block signature and its verification, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance |
-| `metadata` | the wallet file's record of handed-out addresses and labels |
-| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`) |
-| `api` | the API client of the read mirror and the Accountable Node (separate entry point) |
+| `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |
+| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`); the file's `scheme` field is the signature scheme of the wallet's keys, `DEFAULT_WALLET_SCHEME` (`ed25519`) unless another is given when the file is made |
+| `api` | the API client of the read mirror and the Accountable Node, the address discovery of a wallet, `discoverAddresses`, and its next account and next address, `addWalletAccount` and `nextWalletAddress` (separate entry point) |
 
 The wallet file carries its scrypt parameters, so a file written with any parameter set opens with any
 client. `DEFAULT_SCRYPT_PARAMS` is N=2^17, r=8, p=1 (128 MiB), the OWASP minimum, and takes a few
@@ -196,7 +251,11 @@ for the scheme `secp256k1`, from implementations that share no code with `src/` 
 bip39, bip32 and tiny-secp256k1 for the keys and the ECDSA signatures (low-S), OpenSSL through `node:crypto`
 for SHA-256, RIPEMD-160, scrypt and AES-256-GCM, blakejs for Blake2b, and a Base32 and a key string writer of
 its own. A signature is randomised, so the tests verify signatures across the implementations and do not
-compare them. The tests also check that the scheme names of `streembit-bc-types` and of the crypto package
+compare them. For the scheme `ed25519` the script derives the secret of an address by SLIP-0010, written out on
+the HMAC-SHA512 of `node:crypto`, and takes the public key and the signature from `@noble/curves`; the crypto
+package derives with `@noble/hashes` and makes the key and the signature with `node:crypto`. An ed25519 signature
+is deterministic, so its vectors hold the signature and the transaction id of a signed transfer and the tests
+compare them as they are. The tests also check that the scheme names of `streembit-bc-types` and of the crypto package
 are the same list.
 Regenerate after a protocol change to addresses, the signing preimage, the
 txid or the wallet file, review the diff, and update `src/` until `npm test` passes again. Never change

@@ -2,11 +2,17 @@
  * npm run vectors
  *
  * Writes tests/wallet-vectors.json: the values the wallet core must reproduce byte for byte, for the signature
- * scheme secp256k1. Everything that has an implementation outside this package and outside the crypto package is
- * produced by that implementation, not by src/: the keys by bip39, bip32 and tiny-secp256k1; the ECDSA signatures
- * by tiny-secp256k1, which emits low-S; SHA-256, RIPEMD-160, the scrypt key and AES-256-GCM by node:crypto
+ * schemes secp256k1 and ed25519. Everything that has an implementation outside this package and outside the crypto
+ * package is produced by that implementation, not by src/: the keys by bip39, bip32 and tiny-secp256k1; the ECDSA
+ * signatures by tiny-secp256k1, which emits low-S; SHA-256, RIPEMD-160, the scrypt key and AES-256-GCM by node:crypto
  * (OpenSSL); Blake2b by blakejs; Base32 and the key strings by the code written out below. Only the deterministic
  * JSON and the Base58Check encoding, which exist nowhere else, come from src/.
+ *
+ * ed25519, the scheme of a new wallet: the secret of an address is derived by SLIP-0010, written out below on
+ * the HMAC-SHA512 of node:crypto (the crypto package derives with @noble/hashes); the public key and the signature
+ * are made by @noble/curves (the crypto package makes both with node:crypto). An ed25519 signature is
+ * deterministic, so the vectors hold the signature and the transaction id of a signed transfer, and the tests
+ * compare them as they are.
  *
  * The mnemonic and keys below are public test values. Never use them for anything but tests.
  *
@@ -15,8 +21,9 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, createCipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createHash, createHmac, createCipheriv, randomBytes, scryptSync } from 'node:crypto';
 import * as blake from 'blakejs';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { mnemonicToSeedSync } from 'bip39';
 import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
@@ -31,6 +38,7 @@ const TEST_PASSWORD = 'Wallet-Vectors#2026';
 const CHAIN_ID = 1337;
 const VERSION = 1;
 const SCHEME = 'secp256k1';
+const ED25519 = 'ed25519';
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 interface Account {
@@ -64,15 +72,53 @@ function b32(bytes: Uint8Array): string {
 }
 
 /** The key string: kind (1) | format version (1) | scheme name length (1) | scheme name | key length (2, big-endian) | key bytes | checksum (4) */
-function keyString(kind: number, keyBytes: Uint8Array): string {
-    const fields = Buffer.concat([Buffer.from([kind, 1, SCHEME.length]), Buffer.from(SCHEME, 'ascii'), Buffer.from([keyBytes.length >>> 8, keyBytes.length & 0xff]), keyBytes]);
+function keyString(kind: number, keyBytes: Uint8Array, scheme: string = SCHEME): string {
+    const fields = Buffer.concat([Buffer.from([kind, 1, scheme.length]), Buffer.from(scheme, 'ascii'), Buffer.from([keyBytes.length >>> 8, keyBytes.length & 0xff]), keyBytes]);
     return b32(Buffer.concat([fields, sha256(sha256(fields)).subarray(0, 4)]));
 }
 
 /** Blake2b-256("SB-ADDR" || len(scheme) || scheme || public key bytes) under the two user version bytes. */
-function userAddress(publicKey: Uint8Array): string {
-    const preimage = Buffer.concat([Buffer.from('SB-ADDR', 'utf8'), Buffer.from([SCHEME.length]), Buffer.from(SCHEME, 'utf8'), publicKey]);
+function userAddress(publicKey: Uint8Array, scheme: string = SCHEME): string {
+    const preimage = Buffer.concat([Buffer.from('SB-ADDR', 'utf8'), Buffer.from([scheme.length]), Buffer.from(scheme, 'utf8'), publicKey]);
     return base58checkEncode(ADDRESS_PREFIX_USER, blake2b256(preimage), 2);
+}
+
+/**
+ * SLIP-0010 for ed25519: the 32-byte private key of the node at a path whose every index is hardened.
+ * I = HMAC-SHA512("ed25519 seed", seed); for each index, I = HMAC-SHA512(right half of I, 0x00 || left half of I || index + 2^31 as 4 bytes big-endian).
+ */
+function slip10Ed25519(seed: Buffer, indexes: number[]): Buffer {
+    let node = createHmac('sha512', 'ed25519 seed').update(seed).digest();
+    for (const index of indexes) {
+        const data = Buffer.alloc(37);
+        node.copy(data, 1, 0, 32);
+        data.writeUInt32BE(index + 0x80000000, 33);
+        node = createHmac('sha512', node.subarray(32)).update(data).digest();
+    }
+    return Buffer.from(node.subarray(0, 32));
+}
+
+/** The ed25519 account at m/44'/<coin type>'/<account>'/0'/<index>': the derived 32 bytes are the RFC 8032 seed, the secret of the key. */
+function deriveEd25519Account(seed: Buffer, accountIndex: number, addressIndex: number): Account {
+    const derivationPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0'/${addressIndex}'`;
+    const secret = slip10Ed25519(seed, [44, STREEMBIT_COIN_TYPE, accountIndex, 0, addressIndex]);
+    const publicKey = ed25519.getPublicKey(secret);
+    return {
+        account: accountIndex,
+        index: addressIndex,
+        path: derivationPath,
+        privateKeyHex: hex(secret),
+        publicKeyHex: hex(publicKey),
+        key: { keysecret: b32(secret), keysource: 'key', publickey: [b32(publicKey)], scheme: ED25519 },
+        address: userAddress(publicKey, ED25519),
+        publicKeyString: keyString(0x78, publicKey, ED25519),
+        secretString: keyString(0x90, secret, ED25519)
+    };
+}
+
+/** @noble/curves Ed25519 (RFC 8032, pure) over the data as it is, in Base32. */
+function ed25519Sign(dataHex: string, secretHex: string): string {
+    return b32(ed25519.sign(Buffer.from(dataHex, 'hex'), Buffer.from(secretHex, 'hex')));
 }
 
 function deriveAccount(seed: Buffer, accountIndex: number, addressIndex: number): Account {
@@ -122,9 +168,10 @@ function ecdsaSign(dataHex: string, privateKeyHex: string): string {
     return b32(Buffer.concat([Buffer.from([0x30, body.length]), body]));
 }
 
-/** The signature envelope of an account over the data, its fields in the order keysource, publickey, scheme, signature, signaturesource. */
+/** The signature envelope of an account over the data, made with the scheme of the account's key; its fields in the order keysource, publickey, scheme, signature, signaturesource. */
 function envelope(dataHex: string, account: Account): TransactionSignature {
-    return { keysource: 'key', publickey: account.key.publickey, scheme: SCHEME, signature: [ecdsaSign(dataHex, account.privateKeyHex)], signaturesource: 'signature' };
+    const signature = account.key.scheme === ED25519 ? ed25519Sign(dataHex, account.privateKeyHex) : ecdsaSign(dataHex, account.privateKeyHex);
+    return { keysource: 'key', publickey: account.key.publickey, scheme: account.key.scheme, signature: [signature], signaturesource: 'signature' };
 }
 
 /** Blake2b-256 over chainId || timestamp || payload || JSON(signature) || salt || sequence. */
@@ -229,6 +276,22 @@ async function main(): Promise<void> {
         location: ContractLocation.FS
     } as unknown as Transaction, sender), recipient);
 
+    const ed25519Accounts = [deriveEd25519Account(seed, 0, 0), deriveEd25519Account(seed, 0, 1), deriveEd25519Account(seed, 1, 0)];
+    const ed25519Transfer = signedTransaction({
+        version: VERSION,
+        chainId: CHAIN_ID,
+        type: TxType.TRANSFER,
+        from: ed25519Accounts[0].address,
+        to: ed25519Accounts[1].address,
+        amount: '12.5',
+        asset: AssetId.SBRIT,
+        sequence: 1,
+        timestamp: 1760000000000,
+        salt: createSalt('wallet-vectors ed25519 transfer'),
+        fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+        signature: []
+    } as unknown as Transaction, ed25519Accounts[0]);
+
     const vectors = {
         generatedBy: { repository: pkg.name, version: pkg.version, generatedAt: new Date().toISOString() },
         chainId: CHAIN_ID,
@@ -254,6 +317,12 @@ async function main(): Promise<void> {
         signature: { dataHex: signatureDataHex, envelope: envelope(signatureDataHex, sender) },
         transfer,
         contractCall,
+        ed25519: {
+            scheme: ED25519,
+            accounts: ed25519Accounts,
+            signature: { dataHex: signatureDataHex, envelope: envelope(signatureDataHex, ed25519Accounts[0]) },
+            transfer: ed25519Transfer
+        },
         walletFile: {
             password: TEST_PASSWORD,
             mnemonic: TEST_MNEMONIC,

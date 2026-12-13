@@ -1,6 +1,9 @@
 /**
  * Wallet file metadata: which addresses a wallet has handed out and their labels. Pure functions over the
  * metadata object of wallet.json; the wallet that owns the file decides how the file is stored.
+ *
+ * Nothing here hands out an address or opens an account. That needs a read of the chain, so it is done by
+ * addWalletAccount and nextWalletAddress of the API client, which record the result in the metadata.
  */
 
 export interface WalletMetadata {
@@ -53,41 +56,11 @@ export function addressSearchBound(metadata: WalletMetadata | undefined, account
 }
 
 /**
- * The index the next address of an account gets, and the metadata recording it. Account 0 index 0 is the wallet's
- * own address: a wallet shows it when it is created and knownAddressIndexes counts it as handed out from the
- * start, so the next address of account 0 is never index 0. Another account starts at its index 0, which no
- * wallet has shown before.
+ * Metadata with a label set or, when the label is empty, removed. A label is a note on an address and nothing
+ * else: it does not hand the address out, so the tracked range stays as it is.
  */
-export function withNextAddress(metadata: WalletMetadata | undefined, accountIndex: number): { metadata: WalletMetadata; addressIndex: number } {
-    if (!Number.isInteger(accountIndex) || accountIndex < 0) {
-        throw new Error('Account index must be a non-negative integer');
-    }
-    const addressIndex = Math.max(lastUsedIndex(metadata, accountIndex), accountIndex === 0 ? 0 : -1) + 1;
-    return {
-        metadata: {
-            ...(metadata || {}),
-            lastUsedAddress: { ...(metadata?.lastUsedAddress || {}), [accountIndex]: addressIndex }
-        },
-        addressIndex
-    };
-}
-
-/**
- * Metadata with a label set or, when the label is empty, removed. When the address's indexes are given,
- * the tracked range is extended to include it.
- */
-export function withAddressLabel(metadata: WalletMetadata | undefined, address: string, label?: string, accountIndex?: number, addressIndex?: number): WalletMetadata {
+export function withAddressLabel(metadata: WalletMetadata | undefined, address: string, label?: string): WalletMetadata {
     const updated: WalletMetadata = { ...(metadata || {}) };
-
-    const lastUsed = { ...(metadata?.lastUsedAddress || {}) };
-    if (accountIndex !== undefined && addressIndex !== undefined && addressIndex > lastUsedIndex(metadata, accountIndex)) {
-        lastUsed[accountIndex] = addressIndex;
-    }
-    if (Object.keys(lastUsed).length > 0) {
-        updated.lastUsedAddress = lastUsed;
-    } else {
-        delete updated.lastUsedAddress;
-    }
 
     const labels = { ...(metadata?.addressLabels || {}) };
     const trimmed = label?.trim();
