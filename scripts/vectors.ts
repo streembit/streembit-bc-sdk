@@ -425,7 +425,7 @@ async function main(): Promise<void> {
     const deployedPath = 'dist/node/smart-contracts/governance/governance_v1.js';
     const specCid32 = '11'.repeat(32);
 
-    const encodingInput = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, u: undefined, big: 10n };
+    const encodingInput = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, u: undefined };
     const hashInput = 'streembit hashing vector';
     const hashBytes = Buffer.from(hashInput, 'utf8');
     const signatureDataHex = Buffer.from('{"a":1}', 'utf8').toString('hex');
@@ -530,7 +530,7 @@ async function main(): Promise<void> {
         contractAddress: { cid32, address: contract },
         deployedContractAddress: { filePath: deployedPath, address: deployedContractAddress(deployedPath, sender, CHAIN) },
         idContractAddress: { cid32: specCid32, address: contractAddress(CHAIN, Buffer.from(specCid32, 'hex')) },
-        encoding: { input: { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: '10n' }, note: 'input.big is the BigInt 10n and input.u is undefined in the encoder call', json: encodeDeterministicJSON(encodingInput, { asString: true }) },
+        encoding: { input: { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] } }, note: 'input.u is undefined in the encoder call', json: encodeDeterministicJSON(encodingInput, { asString: true }) },
         hashes: {
             input: hashInput,
             blake2b256: blake2b256(hashBytes).toString('hex'),

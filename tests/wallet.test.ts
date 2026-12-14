@@ -208,9 +208,14 @@ function nobleVerifies(dataHex: string, envelope: TransactionSignature): boolean
 describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${vectors.generatedBy.version})`, () => {
 
     describe('encoding', () => {
-        it('deterministic JSON equals the vector (sorted keys, undefined dropped, BigInt as "<n>n")', () => {
-            const input = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, u: undefined, big: 10n };
+        it('deterministic JSON equals the vector (sorted keys, undefined dropped), and refuses a BigInt', () => {
+            const input = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, u: undefined };
             assert.equal(W.encodeDeterministicJSON(input, { asString: true }), vectors.encoding.json);
+            assert.equal(vectors.encoding.json, '{"a":{"c":[3,{"a":1,"b":2}],"d":"x"},"z":1}');
+            // JSON has no form for a BigInt: it is refused wherever it stands, never written as a text
+            assert.throws(() => W.encodeDeterministicJSON({ big: 10n }), /BigInt is not allowed in deterministic JSON/);
+            assert.throws(() => W.encodeDeterministicJSON({ a: [1, { b: -5n }] }, { asHex: true }), /BigInt is not allowed in deterministic JSON/);
+            assert.throws(() => W.encodeDeterministicJSON(10n, { asString: true }), /BigInt is not allowed in deterministic JSON/);
         });
 
         it('hex, Base32 and Base64 round trips match Buffer and the Base32 written out here', () => {
@@ -256,16 +261,16 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.throws(() => W.decodeDeterministic(new Uint8Array([0xc3])), TypeError, 'a cut-off character');
         });
 
-        it('decodeDeterministicJSON reads deterministic JSON back, "<digits>n" as BigInt', () => {
-            const input = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: 10n, text: 'ő', list: [1n, 2n ** 80n], none: null, flag: false };
+        it('decodeDeterministicJSON reads deterministic JSON back; a text stays a text whatever it holds', () => {
+            const input = { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, text: 'ő', list: [1, '2'], none: null, flag: false };
             const back = W.decodeDeterministicJSON<typeof input>(W.encodeDeterministicJSON(input));
             assert.deepEqual(back, input);
-            assert.equal(typeof back.big, 'bigint');
-            assert.equal(back.list[1], 2n ** 80n, 'a value beyond the range of a number is kept exact');
-            // the JSON of the vectors, written outside the SDK
-            assert.deepEqual(W.decodeDeterministicJSON(Buffer.from(vectors.encoding.json, 'utf8')), { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: 10n });
-            // only the whole form "<digits>n" is a BigInt; any other text stays text
-            assert.deepEqual(W.decodeDeterministicJSON(Buffer.from('{"a":"n","b":"10 n","c":"1.5n","d":"x10n","e":"10nn","f":"10"}', 'utf8')), { a: 'n', b: '10 n', c: '1.5n', d: 'x10n', e: '10nn', f: '10' });
+            assert.deepEqual(W.decodeDeterministicJSON(Buffer.from(vectors.encoding.json, 'utf8')), { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] } });
+            // digits followed by n are a text like any other, and are written back as the same bytes
+            const texts = '{"a":"10n","b":"-5n","c":"n","d":"10"}';
+            const read = W.decodeDeterministicJSON<Record<string, unknown>>(Buffer.from(texts, 'utf8'));
+            assert.deepEqual(read, { a: '10n', b: '-5n', c: 'n', d: '10' });
+            assert.equal(W.encodeDeterministicJSON(read, { asString: true }), texts);
             assert.throws(() => W.decodeDeterministicJSON(Buffer.from('{"a":', 'utf8')), SyntaxError);
             assert.throws(() => W.decodeDeterministicJSON(new Uint8Array(0)), SyntaxError);
         });

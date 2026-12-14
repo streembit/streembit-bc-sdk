@@ -39,23 +39,12 @@ export function decodeDeterministic(bytes: Uint8Array): string {
     return text.normalize('NFC');
 }
 
-function bigIntReplacer(_key: string, value: unknown): unknown {
-    if (typeof value === 'bigint') {
-        return value.toString() + 'n';
-    }
-    return value;
-}
-
-function bigIntReviver(_key: string, value: unknown): unknown {
-    if (typeof value === 'string' && /^\d+n$/.test(value)) {
-        return BigInt(value.slice(0, -1));
-    }
-    return value;
-}
-
 function sortObjectKeys(obj: unknown): unknown {
     if (obj === null || obj === undefined) {
         return obj;
+    }
+    if (typeof obj === 'bigint') {
+        throw new Error('BigInt is not allowed in deterministic JSON');
     }
     if (Array.isArray(obj)) {
         return obj.map(sortObjectKeys);
@@ -73,14 +62,15 @@ function sortObjectKeys(obj: unknown): unknown {
 }
 
 /**
- * Deterministic JSON: keys sorted at every level, BigInt as "<digits>n", undefined dropped,
- * no whitespace. The signing preimage, the contract call data and the transaction salt are built with it.
+ * Deterministic JSON: keys sorted at every level, undefined dropped, no whitespace. The signing preimage, the
+ * contract call data and the transaction salt are built with it. JSON has no form for a BigInt: data that holds
+ * one is refused.
  */
 export function encodeDeterministicJSON(obj: unknown): Uint8Array;
 export function encodeDeterministicJSON(obj: unknown, options: { asString: true } | { asHex: true }): string;
 export function encodeDeterministicJSON(obj: unknown, options?: EncodeJSONOptions): Uint8Array | string {
     const sorted = sortObjectKeys(obj);
-    const json = JSON.stringify(sorted, bigIntReplacer);
+    const json = JSON.stringify(sorted);
     const bytes = new TextEncoder().encode(json);
     if (options && options.asString) {
         return bytesToUtf8(bytes);
@@ -91,9 +81,10 @@ export function encodeDeterministicJSON(obj: unknown, options?: EncodeJSONOption
     return bytes;
 }
 
+/** Deterministic JSON read back: every value as JSON has it, a text stays a text whatever it holds. */
 export function decodeDeterministicJSON<T = any>(data: Uint8Array): T {
     const json = new TextDecoder().decode(data);
-    return JSON.parse(json, bigIntReviver) as T;
+    return JSON.parse(json) as T;
 }
 
 /** Unsigned 32-bit integer as 4 little-endian bytes; the chain id in the creator signature preimage. */
