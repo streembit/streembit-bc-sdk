@@ -185,8 +185,10 @@ place of one `fetchAccount` per address. `nextWalletAddress` makes no request wh
 fewer than 20 addresses and one request otherwise; `addWalletAccount` makes one request per 100 addresses the
 latest account has handed out. The mirror must have the list read: there is no fallback to one read per address.
 
-`fetchTransaction(txid)` reads one transaction with the height of its block. It answers `null` while the mirror
-does not have the transaction.
+`fetchTransaction(txid)` reads one transaction with the height of its block and its `fee`, the amount and the
+asset the transaction paid. It answers `null` while the mirror does not have the transaction. The sender pays the
+fee on top of the amount, for a transfer and for a contract call; a mint and the bootstrap transactions pay none,
+and their record has no `fee`.
 
 `fetchWalletTransactions(addresses, limit, before)` reads the history of a whole wallet in one request: the
 transactions of the listed addresses merged, newest first, each transaction once, with the block height and
@@ -195,7 +197,8 @@ carries `balanceChanges`, one row per listed address it touched: the `address`, 
 `contract` or `fee`) and the signed `change` of its balance, as the chain's state diff records them. `from`,
 `to` and `amount` do not say what an address received from a contract or as the attester's fee; `balanceChanges`
 does. It answers a page of up to 100 transactions and `next`, which is passed back as `before` for the page of
-older ones. `fetchTransactions(address)` stays the history of one address.
+older ones. `fetchTransactions(address)` stays the history of one address, each transaction with its `fee` in
+the same shape.
 
 `fetchCell(key)` reads one cell of the chain state by its key, built with `NSkey` of `streembit-bc-types`: a
 validator's or an Accountable Node's record, for example. A record comes back as decoded JSON, any other cell

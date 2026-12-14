@@ -36,6 +36,9 @@ function handle(req: IncomingMessage, res: ServerResponse, hits: string[] = []):
         if (url === '/api/v1/status') return reply(200, { chainId: 1337, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
         if (url === `/api/v1/accounts/${ACCOUNT}`) return reply(200, { address: ACCOUNT, balance: '12.5', sequence: 3 });
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=2`) return reply(200, { transactions: [{ txid: 'a1', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: 1, timestamp: 5 }, 'junk'] });
+        if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=3`) return reply(200, { transactions: [{ txid: 'a2', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: { amount: '0.01', asset: 'SBRIT' } }, { txid: 'a3', type: 'mint', from: '', to: ACCOUNT, amount: '5', timestamp: 5, fee: null }] });
+        if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=4`) return reply(200, { transactions: [{ txid: 'a4', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: { amount: '0.01' } }] });
+        if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=5`) return reply(200, { transactions: [{ txid: 'a5', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: '0.01' }] });
         if (url === `/api/v1/contracts/${CONTRACT}`) return reply(200, { cid: CONTRACT, codeHash: 'ab', sandboxHash: 'cd', location: 'file_system' });
         if (url === '/api/v1/transactions' && req.method === 'POST') return reply(200, { txid: 'f'.repeat(64), status: 'included' });
         if (url === '/api/v1/accounts/bad') return reply(200, { address: 'bad' });
@@ -71,6 +74,16 @@ describe('Accountable Node API client', () => {
         assert.equal(list[0].amount, '1');
         assert.equal(list[0].method, undefined);
         assert.deepEqual(await api.fetchContract(CONTRACT), { cid: CONTRACT, codeHash: 'ab', sandboxHash: 'cd', location: 'file_system' });
+    });
+
+    it('reads the fee of each transaction of an address, and none for a transaction that paid none', async () => {
+        const list = await api.fetchTransactions(ACCOUNT, 3);
+        assert.deepEqual(list.map(item => item.fee), [{ amount: '0.01', asset: 'SBRIT' }, undefined]);
+        // a mirror that sends no fee at all: the field is absent, nothing fails
+        assert.equal((await api.fetchTransactions(ACCOUNT, 2))[0].fee, undefined);
+        // a fee that cannot be read is refused, never shown as no fee
+        await assert.rejects(api.fetchTransactions(ACCOUNT, 4), (err: unknown) => err instanceof api.ApiError && /transactions fee has no "asset" field/.test(err.message));
+        await assert.rejects(api.fetchTransactions(ACCOUNT, 5), (err: unknown) => err instanceof api.ApiError && /fee that is not an object/.test(err.message));
     });
 
     it('submits the transaction JSON as the request body', async () => {
@@ -277,6 +290,9 @@ describe('Transaction lookup from the read mirror', () => {
             };
             const url = req.url || '';
             if (url === `/api/v1/transactions/${FOUND}`) return reply(200, RECORD);
+            if (url === '/api/v1/transactions/paid') return reply(200, { ...RECORD, txid: 'paid', amount: '0.1', fee: { amount: '0.01', asset: 'SBRIT' } });
+            if (url === '/api/v1/transactions/mint') return reply(200, { ...RECORD, txid: 'mint', type: 'mint', from: '', fee: null });
+            if (url === '/api/v1/transactions/badfee') return reply(200, { ...RECORD, txid: 'badfee', fee: { asset: 'SBRIT' } });
             if (url === `/api/v1/transactions/${CALL}`) return reply(200, { ...RECORD, txid: CALL, type: 'contract_call', amount: '0', method: 'register' });
             if (url === `/api/v1/transactions/${UNKNOWN}`) return reply(404, { error: 'ERR_KEY_NOT_FOUND', message: `Transaction ${UNKNOWN} not found at height 42`, details: { txid: UNKNOWN, height: 42 } });
             if (url === '/api/v1/transactions/short') return reply(400, { error: 'ERR_INVALID_TRANSACTION', message: 'Invalid transaction id: short', details: { field: 'txid' } });
@@ -309,6 +325,18 @@ describe('Transaction lookup from the read mirror', () => {
         assert.equal(found?.method, undefined);
         const call = await api.fetchTransaction(CALL);
         assert.equal(call?.method, 'register');
+    });
+
+    it('reads the fee the transaction paid, and none for a transaction that paid none', async () => {
+        api.configureReadApi(mirrorUrl);
+        const paid = await api.fetchTransaction('paid');
+        assert.equal(paid?.amount, '0.1');
+        assert.deepEqual(paid?.fee, { amount: '0.01', asset: 'SBRIT' });
+        assert.equal((await api.fetchTransaction('mint'))?.fee, undefined);
+        // a mirror that sends no fee at all: the field is absent, nothing fails
+        assert.equal((await api.fetchTransaction(FOUND))?.fee, undefined);
+        // a fee that cannot be read is refused, never shown as no fee
+        await assert.rejects(api.fetchTransaction('badfee'), (err: unknown) => err instanceof api.ApiError && /transaction fee has no "amount" field/.test(err.message));
     });
 
     it('answers null while the mirror does not have the transaction, and throws on a malformed id, an unknown route and a record without its block', async () => {

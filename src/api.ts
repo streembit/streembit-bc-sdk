@@ -15,10 +15,12 @@
  *                                                       a valid address always answers; 0 and 0 when the
  *                                                       chain has not seen it
  *   GET  /api/v1/accounts/:address/transactions      -> { address, transactions: TransactionRecord[] }
- *                                                       newest first, ?limit= up to 50, default 20
+ *                                                       newest first, ?limit= up to 50, default 20; each
+ *                                                       with its fee { amount, asset } when it paid one
  *   GET  /api/v1/contracts/:cid                      -> { cid, codeHash, sandboxHash, location }
  *                                                       of the active version
- *   GET  /api/v1/transactions/:txid                  -> TransactionRecord with asset and blockCount; 404 with
+ *   GET  /api/v1/transactions/:txid                  -> TransactionRecord with asset, blockCount and its
+ *                                                       fee { amount, asset } when it paid one; 404 with
  *                                                       details { txid, height } while the mirror does not
  *                                                       have it: not in a block yet, or not mirrored yet
  *   POST /api/v1/transactions/query  (body: { addresses, limit, before }) -> { transactions: WalletTransactionRecord[], next, height }
@@ -185,6 +187,8 @@ export interface TransactionRecord {
     asset?: string;
     /** height of the block that holds the transaction; carried by fetchTransaction */
     blockCount?: number;
+    /** the fee the transaction paid, as the transaction itself carries it; absent for a transaction that pays none (a mint, a bootstrap transaction) */
+    fee?: WalletTransactionFee;
 }
 
 /** One transaction of a wallet's history, with the block that holds it: what fetchWalletTransactions delivers */
@@ -219,7 +223,12 @@ export interface WalletBalanceChange {
     change: string;
 }
 
-/** The fee of a transaction of a wallet's history: the amount and the asset the sender paid */
+/**
+ * The fee of a transaction, of one read by its id, of an address's history or of a wallet's history: the amount and
+ * the asset. The sender pays it, on top of the amount, for a transfer and for a contract call, a multisig one
+ * included; no other address pays, and the fee goes to the attester of the block. A mint and the bootstrap
+ * transactions pay none.
+ */
 export interface WalletTransactionFee {
     /** decimal string */
     amount: string;
@@ -433,6 +442,17 @@ function expectNumber(body: Record<string, unknown>, field: string, where: strin
 const BALANCE_CHANGE_ROLES: readonly string[] = ['sent', 'received', 'contract', 'fee'] satisfies StateDiffRole[];
 
 /** The balance changes of one transaction of the wallet history answer: one row per listed address the transaction touched */
+/**
+ * The fee of a transaction record, as the mirror answers it: the fee the transaction paid, never a constant of the
+ * client. A record without a fee has none here either; a fee without its amount or its asset is refused, so a fee
+ * that cannot be read is never shown as no fee.
+ */
+function feeOf(item: Record<string, unknown>, where: string): WalletTransactionFee | undefined {
+    if (item.fee === undefined || item.fee === null) return undefined;
+    if (!isRecord(item.fee)) throw new ApiError(`The response for ${where} holds a fee that is not an object`);
+    return { amount: expectString(item.fee, 'amount', `${where} fee`), asset: expectString(item.fee, 'asset', `${where} fee`) };
+}
+
 function balanceChangesOf(item: Record<string, unknown>): WalletBalanceChange[] {
     const list = item.balanceChanges;
     if (!Array.isArray(list) || list.length === 0) throw new ApiError('The response for wallet transactions has no "balanceChanges" list');
@@ -713,7 +733,7 @@ export async function nextWalletAddress(seed: Uint8Array, scheme: SignatureSchem
     return handOut(seed, scheme, metadata, accountIndex, last + 1);
 }
 
-/** Most recent transactions of an address, newest first. From the read address. */
+/** Most recent transactions of an address, newest first, each with the fee it paid when it paid one. From the read address. */
 export function fetchTransactions(address: string, limit = 20): Promise<TransactionRecord[]> {
     return request('read', ENDPOINTS.transactions(address, limit), { method: 'GET' }, body => {
         const list = isRecord(body) ? body.transactions : body;
@@ -726,7 +746,8 @@ export function fetchTransactions(address: string, limit = 20): Promise<Transact
             amount: typeof item.amount === 'string' ? item.amount : String(item.amount ?? ''),
             timestamp: typeof item.timestamp === 'number' ? item.timestamp : 0,
             method: typeof item.method === 'string' ? item.method : undefined,
-            status: typeof item.status === 'string' ? item.status : undefined
+            status: typeof item.status === 'string' ? item.status : undefined,
+            fee: feeOf(item, 'transactions')
         }));
     });
 }
@@ -757,8 +778,7 @@ export async function fetchWalletTransactions(addresses: string[], limit = 20, b
                 blockCount: expectNumber(item, 'blockCount', 'wallet transactions'),
                 position: expectNumber(item, 'position', 'wallet transactions'),
                 method: typeof item.method === 'string' ? item.method : undefined,
-                // The fee the transaction paid, never a constant of the client; a transaction without a fee has none here either
-                fee: isRecord(item.fee) ? { amount: expectString(item.fee, 'amount', 'wallet transactions fee'), asset: expectString(item.fee, 'asset', 'wallet transactions fee') } : undefined,
+                fee: feeOf(item, 'wallet transactions'),
                 balanceChanges: balanceChangesOf(item)
             };
         });
@@ -767,7 +787,7 @@ export async function fetchWalletTransactions(addresses: string[], limit = 20, b
 }
 
 /**
- * One transaction by its id, with the height of the block that holds it, or null while the mirror does not have
+ * One transaction by its id, with the height of the block that holds it and the fee it paid, or null while the mirror does not have
  * it (the mirror's 404 with details.height: not in a block yet, or not mirrored yet). Any other failure throws,
  * a malformed id and a 404 of an unknown route included. From the read address.
  */
@@ -784,7 +804,8 @@ export async function fetchTransaction(txid: string): Promise<TransactionRecord 
                 timestamp: expectNumber(body, 'timestamp', 'transaction'),
                 method: typeof body.method === 'string' ? body.method : undefined,
                 asset: expectString(body, 'asset', 'transaction'),
-                blockCount: expectNumber(body, 'blockCount', 'transaction')
+                blockCount: expectNumber(body, 'blockCount', 'transaction'),
+                fee: feeOf(body, 'transaction')
             };
         });
     } catch (err) {
