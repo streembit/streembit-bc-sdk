@@ -57,11 +57,12 @@
     "@scure/base": "2.4.0",
     "@scure/bip39": "2.4.0",
     "decimal.js": "10.6.0",
-    "streembit-bc-crypto": "1.0.3",
-    "streembit-bc-types": "1.0.9"
+    "streembit-bc-crypto": "file:../streembit-bc-crypto",
+    "streembit-bc-types": "file:../streembit-bc-types"
   },
   "devDependencies": {
     "@noble/curves": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "@types/node": "26.6.6",
     "bip32": "^4.0.0",
     "bip39": "^3.1.2",

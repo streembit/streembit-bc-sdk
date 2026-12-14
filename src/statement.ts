@@ -9,6 +9,14 @@
  * signed statement carries the signature envelope. The chain id and the contract id inside the string mean a statement
  * cannot be replayed on another chain or against another contract.
  *
+ * A statement carries no protocol version: it is signed and verified with the SDK's sign and verify, for the network
+ * of the program, stated once with configureNetwork. A scheme the version of that network does not accept signs no
+ * statement and verifies none. While no network is stated every function here that signs or verifies throws: a
+ * statement is never answered as not valid because the program did not state its network.
+ *
+ * The chain id inside the string is the registered one: the signers take none and write it, and the verifiers
+ * refuse a statement that carries the chain id of another chain.
+ *
  * The first kind is the external payment contract's buyer acceptance (design: docs/contracts/external-payment-design.md,
  * section 8, in the blockchain repository): the buyer holds no SBRIT and never sends a transaction; the wallet signs
  * the acceptance, hands it to the seller over a personal channel, and the seller submits it with `accept`.
@@ -17,6 +25,7 @@
 import { SALE_ACCEPTANCE_KIND } from 'streembit-bc-types';
 import type { ContractStatement, SignedContractStatement, SignedSaleAcceptance, TxSignParam } from 'streembit-bc-types';
 import { sign, verify } from './signing';
+import { statedVersion, statedChainId } from './versioned';
 import { encodePublicKey } from './utility';
 import { createUserAddress } from './address';
 import { bytesToHex, utf8ToBytes } from './encoding';
@@ -47,19 +56,35 @@ export function contractStatementHex(statement: ContractStatement): string {
     return bytesToHex(utf8ToBytes(contractStatementPreimage(statement)));
 }
 
-/** Signs a statement with a key pair; the signer's public key string must be among the fields, where the contract expects it */
-export async function signContractStatement(statement: ContractStatement, key: TxSignParam): Promise<SignedContractStatement> {
+/** What a statement to sign is given as: its kind, its contract and its fields. The chain id is the registered one. */
+export type ContractStatementFields = Omit<ContractStatement, 'chainId'>;
+
+/**
+ * Signs a statement with a key pair, for the registered chain; the signer's public key string must be among the
+ * fields, where the contract expects it. Throws while no network is stated.
+ */
+export async function signContractStatement(statement: ContractStatementFields, key: TxSignParam): Promise<SignedContractStatement> {
+    const chainId = statedChainId();
     if (!statement.fields.includes(encodePublicKey(key))) {
         throw new Error('The signer public key must be one of the statement fields');
     }
-    const signature = await sign(contractStatementHex(statement), key);
-    return { kind: statement.kind, chainId: statement.chainId, cid: statement.cid, fields: [...statement.fields], signature };
+    const complete: ContractStatement = { kind: statement.kind, chainId, cid: statement.cid, fields: [...statement.fields] };
+    const signature = await sign(contractStatementHex(complete), key);
+    return { ...complete, signature };
 }
 
-/** True when the envelope verifies over the canonical string and its public key, as its string, is one of the fields */
+/**
+ * True when the statement is of the registered chain, the envelope verifies over the canonical string and its
+ * public key, as its string, is one of the fields. False for a statement that does not verify, whatever its form,
+ * and for one that carries another chain id. Throws while no network is stated.
+ */
 export function verifyContractStatement(signed: SignedContractStatement): boolean {
+    statedVersion();
     try {
         const envelope = signed.signature;
+        if (signed.chainId !== statedChainId()) {
+            return false;
+        }
         if (!envelope || !signed.fields.includes(encodePublicKey(envelope))) {
             return false;
         }
@@ -77,13 +102,12 @@ export function verifyContractStatement(signed: SignedContractStatement): boolea
 // ============================================================================
 
 export interface SaleAcceptanceFields {
-    chainId: number;
     cid: string;
     saleId: string;
     btcRefundAddress: string;
 }
 
-function acceptanceStatement(acceptance: SignedSaleAcceptance | (SaleAcceptanceFields & { buyerAddress: string; buyerPublicKey: string })): ContractStatement {
+function acceptanceStatement(acceptance: SignedSaleAcceptance | (SaleAcceptanceFields & { buyerAddress: string; buyerPublicKey: string; chainId: number })): ContractStatement {
     return {
         kind: SALE_ACCEPTANCE_KIND,
         chainId: acceptance.chainId,
@@ -92,20 +116,23 @@ function acceptanceStatement(acceptance: SignedSaleAcceptance | (SaleAcceptanceF
     };
 }
 
-/** The buyer signs the acceptance of a sale with the key pair of the SBRIT address the coins go to */
+/** The buyer signs the acceptance of a sale, for the registered chain, with the key pair of the SBRIT address the coins go to. Throws while no network is stated. */
 export async function signSaleAcceptance(fields: SaleAcceptanceFields, key: TxSignParam): Promise<SignedSaleAcceptance> {
+    const chainId = statedChainId();
     const buyerPublicKey = encodePublicKey(key);
     const buyerAddress = createUserAddress(key);
-    const acceptance = { ...fields, buyerAddress, buyerPublicKey };
+    const acceptance = { ...fields, chainId, buyerAddress, buyerPublicKey };
     const signed = await signContractStatement(acceptanceStatement(acceptance), key);
-    return { chainId: fields.chainId, cid: fields.cid, saleId: fields.saleId, buyerAddress, buyerPublicKey, btcRefundAddress: fields.btcRefundAddress, signature: signed.signature };
+    return { chainId, cid: fields.cid, saleId: fields.saleId, buyerAddress, buyerPublicKey, btcRefundAddress: fields.btcRefundAddress, signature: signed.signature };
 }
 
 /**
  * The seller's wallet checks an imported acceptance before submitting it: the envelope verifies over the contract
  * string, its public key, as its string, is buyerPublicKey, and the credited address is the address of that key.
+ * Throws while no network is stated.
  */
 export function verifySaleAcceptance(acceptance: SignedSaleAcceptance): boolean {
+    statedVersion();
     try {
         const envelope = acceptance.signature;
         if (!envelope || encodePublicKey(envelope) !== acceptance.buyerPublicKey) {

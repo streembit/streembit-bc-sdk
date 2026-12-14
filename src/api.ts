@@ -86,8 +86,8 @@
  * (configureApi) is the Accountable Node. There is no fallback from one to the other: a read while no read
  * address is configured is refused with an error, it is never sent to the node.
  *
- * Sequence rule: a transaction is built from what the read address reports, the chain id, the version and
- * the account's sequence. The mirror can be a block or two behind the node, so the node may refuse the
+ * Sequence rule: a transaction is built with the account's sequence the read address reports, and with the chain
+ * id and the protocol version of the registered network. The mirror can be a block or two behind the node, so the node may refuse the
  * sequence (ERR_INVALID_SEQUENCE) and name the one it expects in details.expected: the transaction is then
  * built and signed again with that sequence and submitted once more. submitWithSequenceRetry does both steps.
  *
@@ -121,6 +121,7 @@ import { encodeDeterministicJSON } from './encoding';
 import { encodePublicKey } from './utility';
 import { Dec } from './decimal';
 import { deriveAddressOnly } from './keys';
+import { statedChainId, requireStatedNetwork } from './versioned';
 import type { DerivedAddress, WalletAddress } from './keys';
 import { ADDRESS_GAP_LIMIT, lastUsedIndex, trackedAccounts } from './metadata';
 import type { WalletMetadata } from './metadata';
@@ -150,6 +151,11 @@ const REQUEST_TIMEOUT_MS = 10000;
 /** The networks whose Accountable Node serves the faucet. requestFaucet sends nothing to the node on any other network. */
 export const FAUCET_NETWORKS: readonly string[] = ['devnet', 'testnet'];
 
+/**
+ * What a read mirror reports about itself: the chain it serves, as it registered it, and how far it has read.
+ * Information only. A program builds nothing from it: its own chain id, network and protocol version are those it
+ * registered with configureNetwork.
+ */
 export interface ChainStatus {
     chainId: number;
     version: number;
@@ -466,12 +472,22 @@ function balanceChangesOf(item: Record<string, unknown>): WalletBalanceChange[] 
     });
 }
 
-/** Chain id, protocol version, network name and height. From the read address, also for a transaction being built (see the sequence rule above). */
-export function fetchStatus(): Promise<ChainStatus> {
+/**
+ * The status of the read mirror: the chain id, protocol version and network name it registered, its height and
+ * its tip. The mirror reports them; it does not decide them for the program. The chain id is compared with the one
+ * this program registered with configureNetwork: a mirror of another chain is refused with an ApiError, so no
+ * balance or history of another chain is taken for this one. Throws while no network is stated.
+ */
+export async function fetchStatus(): Promise<ChainStatus> {
+    const registered = statedChainId();
     return request('read', ENDPOINTS.status(), { method: 'GET' }, body => {
         if (!isRecord(body)) throw new ApiError('The status response is not an object');
+        const chainId = expectNumber(body, 'chainId', 'status');
+        if (chainId !== registered) {
+            throw new ApiError(`it serves chain id ${chainId}; this program is registered for chain id ${registered} (${requireStatedNetwork()}). Nothing of that chain is read.`);
+        }
         return {
-            chainId: expectNumber(body, 'chainId', 'status'),
+            chainId,
             version: expectNumber(body, 'version', 'status'),
             network: expectString(body, 'network', 'status'),
             height: typeof body.height === 'number' ? body.height : 0,
@@ -938,15 +954,15 @@ export async function submitWithSequenceRetry(sequence: number, signedTransactio
 
 /**
  * Request a faucet grant for an address: the Accountable Node of a test network pays the amount from its own
- * address. The network is read from the read address first, and on any network outside FAUCET_NETWORKS the
- * request is refused here and nothing is sent to the node. The node checks the network again and decides the
+ * address. The network is the one the program registered with configureNetwork: on any network outside
+ * FAUCET_NETWORKS the request is refused here and nothing is sent to the node. The node checks the network again and decides the
  * rest: its refusals (403 on another network or on a validator, 400 for an invalid address, for one that holds
  * the amount already and while the node cannot pay) are thrown as ApiError with its code and status.
  * @param address The user address that receives the grant
  * @returns The node's answer: the transfer's txid, its status and the amount
  */
 export async function requestFaucet(address: string): Promise<FaucetResult> {
-    const { network } = await fetchStatus();
+    const network = requireStatedNetwork();
     if (!FAUCET_NETWORKS.includes(network)) {
         throw new ApiError(`The faucet is not available on ${network}: it is served on ${FAUCET_NETWORKS.join(' and ')} only. No request was sent to the Accountable Node.`);
     }
@@ -1055,7 +1071,7 @@ function multisigSignatureResponseOf(body: unknown): MultisigSignatureResponse {
 
 /**
  * Park an unsigned contract call at the node for the collection of its signatures. To the node address.
- * @param unsignedTx The contract call, built for the chain id and version the read address reports, without signatures
+ * @param unsignedTx The contract call, built for the registered chain, without signatures
  * @param signature The sender's own signature over it (getTxSignatures with the sender's signer); the node parks nothing without it
  * @returns The record, and the submission outcome when the sender's signature alone reached the threshold
  */

@@ -8,12 +8,15 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
-import { SCHEME_ED25519, SCHEME_SECP256K1 } from 'streembit-bc-types';
-import type { SignerPublicKey, SignatureEnvelope, SignatureScheme } from 'streembit-bc-types';
+import { CHAIN_ID, SCHEME_ED25519, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { NetworkName, SignerPublicKey, SignatureEnvelope, SignatureScheme } from 'streembit-bc-types';
 
 import * as api from '../src/api';
-import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT } from '../src';
+import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT, configureNetwork, buildContractCallTx, encodeDeterministicJSON } from '../src';
 import type { WalletMetadata } from '../src';
+
+// The network of this program, registered once: the first chain of devnet. The mirrors of these tests serve it.
+configureNetwork('devnet');
 
 const ACCOUNT = 'SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3';
 const CONTRACT = 'CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2';
@@ -33,7 +36,7 @@ function handle(req: IncomingMessage, res: ServerResponse, hits: string[] = []):
             res.writeHead(status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(body));
         };
-        if (url === '/api/v1/status') return reply(200, { chainId: 1337, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
+        if (url === '/api/v1/status') return reply(200, { chainId: CHAIN_ID.DEVNET_1, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
         if (url === `/api/v1/accounts/${ACCOUNT}`) return reply(200, { address: ACCOUNT, balance: '12.5', sequence: 3 });
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=2`) return reply(200, { transactions: [{ txid: 'a1', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: 1, timestamp: 5 }, 'junk'] });
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=3`) return reply(200, { transactions: [{ txid: 'a2', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: { amount: '0.01', asset: 'SBRIT' } }, { txid: 'a3', type: 'mint', from: '', to: ACCOUNT, amount: '5', timestamp: 5, fee: null }] });
@@ -67,7 +70,8 @@ describe('Accountable Node API client', () => {
     });
 
     it('reads status, account, transactions and contract metadata', async () => {
-        assert.deepEqual(await api.fetchStatus(), { chainId: 1337, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
+        // what the mirror reports about itself, as information: the program builds nothing from it
+        assert.deepEqual(await api.fetchStatus(), { chainId: CHAIN_ID.DEVNET_1, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
         assert.deepEqual(await api.fetchAccount(ACCOUNT), { address: ACCOUNT, balance: '12.5', sequence: 3 });
         const list = await api.fetchTransactions(ACCOUNT, 2);
         assert.equal(list.length, 1);
@@ -366,19 +370,19 @@ describe('Faucet request', () => {
     let read: Server;
     let nodeUrl = '';
     let readUrl = '';
-    /** The network name the read server reports */
-    let network = 'devnet';
+    /** The chain id the read server reports */
+    let readChainId: number = CHAIN_ID.DEVNET_1;
     /** How the node server answers the faucet route */
     let nodeAnswer: 'included' | 'pending' | 'forbidden' | 'held' | 'partial' = 'included';
     const nodeHits: string[] = [];
     const readHits: string[] = [];
     let nodeBody = '';
 
-    /** Answers like a read mirror: the status with the network of the test */
+    /** Answers like a read mirror: the status with the chain id of the test */
     function handleRead(req: IncomingMessage, res: ServerResponse): void {
         readHits.push(`${req.method} ${req.url}`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ chainId: 1337, version: 1, network, height: 42, tip: 'ab'.repeat(32) }));
+        res.end(JSON.stringify({ chainId: readChainId, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) }));
     }
 
     /** Answers like the Accountable Node's faucet route, in the way the test chose */
@@ -409,11 +413,12 @@ describe('Faucet request', () => {
         return { server, url: `http://127.0.0.1:${address.port}` };
     }
 
-    /** Both addresses configured, the given network and node answer, and empty request records */
-    function arrange(name: string, answer: typeof nodeAnswer = 'included'): void {
+    /** Both addresses configured, the program registered for the given network, the node answer, and empty request records */
+    function arrange(name: NetworkName, answer: typeof nodeAnswer = 'included'): void {
         api.configureApi(nodeUrl);
         api.configureReadApi(readUrl);
-        network = name;
+        configureNetwork(name);
+        readChainId = CHAIN_ID.DEVNET_1;
         nodeAnswer = answer;
         nodeHits.length = 0;
         readHits.length = 0;
@@ -427,15 +432,16 @@ describe('Faucet request', () => {
 
     after(async () => {
         api.configureReadApi('');
+        configureNetwork('devnet');
         await new Promise<void>(resolve => node.close(() => resolve()));
         await new Promise<void>(resolve => read.close(() => resolve()));
     });
 
-    for (const name of ['devnet', 'testnet']) {
-        it(`on ${name} reads the network from the read address and sends the address to the node`, async () => {
+    for (const name of ['devnet', 'testnet'] as const) {
+        it(`on ${name}, the registered network, sends the address to the node and asks the read address nothing`, async () => {
             arrange(name);
             assert.deepEqual(await api.requestFaucet(ACCOUNT), { txid: TXID, status: 'included', amount: '0.5' });
-            assert.deepEqual(readHits, ['GET /api/v1/status']);
+            assert.deepEqual(readHits, []);
             assert.deepEqual(nodeHits, ['POST /api/v1/faucet']);
             assert.equal(nodeBody, `{"address":"${ACCOUNT}"}`);
         });
@@ -444,36 +450,34 @@ describe('Faucet request', () => {
     it('on mainnet refuses and sends nothing to the node', async () => {
         arrange('mainnet');
         await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.status === 0 && err.code === '' && /not available on mainnet/.test(err.message));
-        assert.deepEqual(readHits, ['GET /api/v1/status']);
+        assert.deepEqual(readHits, []);
         assert.deepEqual(nodeHits, []);
-    });
-
-    it('on a network of an unknown name refuses and sends nothing to the node', async () => {
-        for (const name of ['', 'Devnet', 'testnet2', 'main']) {
-            arrange(name);
-            await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && /faucet is not available/.test(err.message));
-            assert.deepEqual(nodeHits, []);
-        }
     });
 
     it('lists devnet and testnet, and nothing else, as the faucet networks', () => {
         assert.deepEqual([...api.FAUCET_NETWORKS], ['devnet', 'testnet']);
     });
 
-    it('refuses while no read address is configured, and sends nothing to the node', async () => {
+    it('the network is the registered one, not what a read mirror reports: no read address is needed', async () => {
         arrange('devnet');
         api.configureReadApi('');
-        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && /read API address is required/.test(err.message));
-        assert.deepEqual(nodeHits, []);
+        assert.deepEqual(await api.requestFaucet(ACCOUNT), { txid: TXID, status: 'included', amount: '0.5' });
+        assert.deepEqual(nodeHits, ['POST /api/v1/faucet']);
     });
 
-    it('refuses while the read address does not answer, and sends nothing to the node', async () => {
+    it('fetchStatus refuses a read mirror of another chain, and reads the mirror of the registered chain', async () => {
         arrange('devnet');
-        const closed = await listen(handleRead);
-        await new Promise<void>(resolve => closed.server.close(() => resolve()));
-        api.configureReadApi(closed.url);
-        await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The read API at ${closed.url} did not answer`));
-        assert.deepEqual(nodeHits, []);
+        assert.equal((await api.fetchStatus()).chainId, CHAIN_ID.DEVNET_1);
+        // the mirror serves the second chain of devnet, the program is registered for the first
+        readChainId = CHAIN_ID.DEVNET_2;
+        await assert.rejects(api.fetchStatus(), (err: unknown) => err instanceof api.ApiError && err.message === `The read API at ${readUrl}: it serves chain id ${CHAIN_ID.DEVNET_2}; this program is registered for chain id ${CHAIN_ID.DEVNET_1} (devnet). Nothing of that chain is read.`);
+        // registered for that chain, the same mirror is read
+        configureNetwork('devnet', CHAIN_ID.DEVNET_2);
+        assert.deepEqual(await api.fetchStatus(), { chainId: CHAIN_ID.DEVNET_2, version: 1, network: 'devnet', height: 42, tip: 'ab'.repeat(32) });
+        // a mirror of another network
+        readChainId = CHAIN_ID.MAINNET;
+        await assert.rejects(api.fetchStatus(), (err: unknown) => err instanceof api.ApiError && /serves chain id 1; this program is registered for chain id 5 \(devnet\)/.test(err.message));
+        configureNetwork('devnet');
     });
 
     it('returns a grant the node is still processing as pending', async () => {
@@ -482,7 +486,7 @@ describe('Faucet request', () => {
     });
 
     it('throws the refusals of the node as ApiError with its code, status and details', async () => {
-        // The read address reports a test network while the node address is a mainnet node: the node is the judge
+        // The program is registered for a test network while the node address is a mainnet node: the node is the judge
         arrange('testnet', 'forbidden');
         await assert.rejects(api.requestFaucet(ACCOUNT), (err: unknown) => err instanceof api.ApiError && err.status === 403 && err.code === 'ERR_FORBIDDEN' && /not available on mainnet/.test(err.message));
         assert.deepEqual(nodeHits, ['POST /api/v1/faucet']);
@@ -516,16 +520,34 @@ describe('Multisig requests of the node', () => {
         createdAt: 1760000000100,
         expiresAt: 1760003600000
     };
+    /** The id the node server does not know */
+    const UNKNOWN_ID = '0'.repeat(64);
     let node: Server;
     /** The record the node server answers with */
     let answer: unknown = RECORD;
+    /** The submission the node server adds to the answer of the create, signature and submit routes; none when undefined */
+    let submission: unknown = undefined;
     const hits: string[] = [];
+    /** The bodies the node server received, in the order of hits */
+    const bodies: string[] = [];
 
     before(async () => {
         node = createServer((req, res) => {
             hits.push(`${req.method} ${req.url}`);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ records: [answer] }));
+            let data = '';
+            req.on('data', chunk => { data += chunk; });
+            req.on('end', () => {
+                bodies.push(data);
+                const route = (req.url || '').split('?')[0];
+                const send = (status: number, body: unknown): void => {
+                    res.writeHead(status, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(body));
+                };
+                if (req.method === 'GET' && route === '/api/v1/multisig') return send(200, { records: [answer] });
+                if (req.method === 'GET' && route === `/api/v1/multisig/${UNKNOWN_ID}`) return send(404, { error: 'ERR_KEY_NOT_FOUND', message: 'Unknown multisig request' });
+                if (req.method === 'GET') return send(200, { record: answer });
+                send(200, submission === undefined ? { record: answer } : { record: answer, submission });
+            });
         });
         await new Promise<void>(resolve => node.listen(0, '127.0.0.1', resolve));
         const address = node.address();
@@ -588,6 +610,290 @@ describe('Multisig requests of the node', () => {
         const [record] = await api.fetchMultisigRequests(SIGNER);
         assert.equal(record.authorizedSigners[0].keysource, 'location');
         assert.equal(record.signatures[0].signaturesource, 'hash');
+    });
+
+    /** Clears what the node server recorded and sets what it answers */
+    function arrange(record: unknown, outcome?: unknown): void {
+        answer = record;
+        submission = outcome;
+        hits.length = 0;
+        bodies.length = 0;
+    }
+
+    it('parks an unsigned contract call with the sender\'s signature: one POST of { unsignedTx, signature } in the deterministic form', async () => {
+        // built for the registered chain, as a client builds it; the signature is a hybrid envelope, both entries
+        const unsignedTx = buildContractCallTx({ from: ACCOUNT, to: CONTRACT, method: 'addKey', data: { key: 'k1' }, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence: 4, timestamp: 1760000000000, salt: '5a'.repeat(16) });
+        arrange(RECORD);
+        const parked = await api.createMultisigRequest(unsignedTx, HYBRID_ENVELOPE);
+        assert.deepEqual(hits, ['POST /api/v1/multisig']);
+        assert.equal(bodies[0], encodeDeterministicJSON({ unsignedTx, signature: HYBRID_ENVELOPE }, { asString: true }), 'the body is the deterministic JSON of the message');
+        const sent = JSON.parse(bodies[0]) as { unsignedTx: Record<string, unknown>; signature: SignatureEnvelope };
+        assert.deepEqual(Object.keys(sent), ['signature', 'unsignedTx']);
+        assert.equal(sent.unsignedTx.chainId, CHAIN_ID.DEVNET_1, 'the chain id of the registration');
+        assert.deepEqual(sent.unsignedTx.signature, [], 'the transaction itself carries no signature');
+        assert.deepEqual(sent.signature, HYBRID_ENVELOPE, 'both entries of the hybrid key and signature, whole');
+        // below the threshold: the record, and no submission
+        assert.deepEqual(Object.keys(parked), ['record']);
+        assert.equal(parked.record.id, RECORD.id);
+        assert.equal(parked.record.thresholdM, 2);
+        assert.deepEqual(parked.record.signatures[1], { ...HYBRID_ENVELOPE, receivedAt: 1760000000600 });
+
+        // the sender's signature alone reached the threshold: the outcome of the node's submission comes with the record
+        arrange({ ...RECORD, status: 'submitted', submittedTxId: 'd'.repeat(64) }, { status: 'submitted', txId: 'd'.repeat(64), response: 'included' });
+        const submitted = await api.createMultisigRequest(unsignedTx, HYBRID_ENVELOPE);
+        assert.deepEqual(submitted.submission, { status: 'submitted', txId: 'd'.repeat(64), response: 'included', reason: undefined });
+        assert.equal(submitted.record.status, 'submitted');
+        assert.equal(submitted.record.submittedTxId, 'd'.repeat(64));
+
+        arrange(RECORD, { status: 'done' });
+        await assert.rejects(api.createMultisigRequest(unsignedTx, HYBRID_ENVELOPE), (err: unknown) => err instanceof api.ApiError && /submission with the unknown status "done"/.test(err.message));
+        arrange(RECORD, 'submitted');
+        await assert.rejects(api.createMultisigRequest(unsignedTx, HYBRID_ENVELOPE), (err: unknown) => err instanceof api.ApiError && /submission that is not an object/.test(err.message));
+        arrange({ ...RECORD, status: 'waiting' });
+        await assert.rejects(api.createMultisigRequest(unsignedTx, HYBRID_ENVELOPE), (err: unknown) => err instanceof api.ApiError && /record with the unknown status "waiting"/.test(err.message));
+    });
+
+    it('reads one request by its id, and reports an unknown id with the node\'s code', async () => {
+        arrange(RECORD);
+        const record = await api.fetchMultisigRequest(RECORD.id);
+        assert.deepEqual(hits, [`GET /api/v1/multisig/${RECORD.id}`]);
+        assert.equal(record.id, RECORD.id);
+        assert.deepEqual(record.unsignedTx, RECORD.unsignedTx, 'the unsigned transaction as it came');
+        assert.deepEqual(record.authorizedSigners, [SIGNER, HYBRID_SIGNER]);
+        assert.equal(record.submittedTxId, undefined);
+        // an id is written into the path as one segment
+        arrange(RECORD);
+        await api.fetchMultisigRequest('a/b?c');
+        assert.deepEqual(hits, ['GET /api/v1/multisig/a%2Fb%3Fc']);
+
+        await assert.rejects(api.fetchMultisigRequest(UNKNOWN_ID), (err: unknown) => err instanceof api.ApiError && err.status === 404 && err.code === 'ERR_KEY_NOT_FOUND' && err.message === 'Unknown multisig request');
+        arrange({ ...RECORD, unsignedTx: undefined });
+        await assert.rejects(api.fetchMultisigRequest(RECORD.id), (err: unknown) => err instanceof api.ApiError && /no "unsignedTx" object/.test(err.message));
+        arrange({ ...RECORD, unsignedTx: { ...RECORD.unsignedTx, sequence: '4' } });
+        await assert.rejects(api.fetchMultisigRequest(RECORD.id), (err: unknown) => err instanceof api.ApiError && /"sequence"/.test(err.message));
+        arrange({ ...RECORD, thresholdM: undefined });
+        await assert.rejects(api.fetchMultisigRequest(RECORD.id), (err: unknown) => err instanceof api.ApiError && /"thresholdM"/.test(err.message));
+    });
+
+    it('uploads a signer\'s signature to the request, and returns the submission when it reached the threshold', async () => {
+        arrange(RECORD);
+        const answered = await api.sendMultisigSignature(RECORD.id, HYBRID_ENVELOPE);
+        assert.deepEqual(hits, [`POST /api/v1/multisig/${RECORD.id}/signatures`]);
+        assert.equal(bodies[0], encodeDeterministicJSON({ signature: HYBRID_ENVELOPE }, { asString: true }));
+        assert.deepEqual((JSON.parse(bodies[0]) as { signature: SignatureEnvelope }).signature, HYBRID_ENVELOPE);
+        assert.deepEqual(Object.keys(answered), ['record']);
+
+        arrange({ ...RECORD, status: 'stale' }, { status: 'stale', reason: 'the sequence of the sender moved on' });
+        const stale = await api.sendMultisigSignature(RECORD.id, ENVELOPE);
+        assert.deepEqual(stale.submission, { status: 'stale', txId: undefined, response: undefined, reason: 'the sequence of the sender moved on' });
+        assert.equal(stale.record.status, 'stale');
+    });
+
+    it('retries the submission of a request, and reports an answer without the outcome', async () => {
+        arrange({ ...RECORD, status: 'submitted', submittedTxId: 'd'.repeat(64) }, { status: 'submitted', txId: 'd'.repeat(64) });
+        const retried = await api.submitMultisigRequest(RECORD.id);
+        assert.deepEqual(hits, [`POST /api/v1/multisig/${RECORD.id}/submit`]);
+        assert.equal(bodies[0], '{}');
+        assert.equal(retried.submission.status, 'submitted');
+        assert.equal(retried.submission.txId, 'd'.repeat(64));
+        assert.equal(retried.record.submittedTxId, 'd'.repeat(64));
+
+        arrange(RECORD, { status: 'failed', reason: 'ERR_INSUFFICIENT_BALANCE' });
+        assert.deepEqual((await api.submitMultisigRequest(RECORD.id)).submission, { status: 'failed', txId: undefined, response: undefined, reason: 'ERR_INSUFFICIENT_BALANCE' });
+        arrange(RECORD);
+        await assert.rejects(api.submitMultisigRequest(RECORD.id), (err: unknown) => err instanceof api.ApiError && /multisig submit has no "submission" object/.test(err.message));
+    });
+});
+
+describe('Submission with the sequence the node names', () => {
+    const TXID = 'b'.repeat(64);
+    let node: Server;
+    /** The answers of the node server to the next submissions, in order; an accepted submission when the list is empty */
+    const refusals: { status: number; body: unknown }[] = [];
+    const bodies: string[] = [];
+    /** The sequences the transaction was built and signed with */
+    const signedWith: number[] = [];
+    const signedTransaction = async (sequence: number): Promise<string> => {
+        signedWith.push(sequence);
+        return JSON.stringify({ type: 'transfer', sequence });
+    };
+    const refusal = (expected: unknown, code = 'ERR_INVALID_SEQUENCE'): { status: number; body: unknown } =>
+        ({ status: 400, body: { error: code, message: 'refused', details: expected === undefined ? undefined : { expected } } });
+
+    function arrange(...answers: { status: number; body: unknown }[]): void {
+        refusals.length = 0;
+        refusals.push(...answers);
+        bodies.length = 0;
+        signedWith.length = 0;
+    }
+
+    before(async () => {
+        node = createServer((req, res) => {
+            let data = '';
+            req.on('data', chunk => { data += chunk; });
+            req.on('end', () => {
+                bodies.push(data);
+                const next = refusals.shift() ?? { status: 200, body: { txid: TXID, status: 'included' } };
+                res.writeHead(next.status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(next.body));
+            });
+        });
+        await new Promise<void>(resolve => node.listen(0, '127.0.0.1', resolve));
+        const address = node.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        api.configureApi(`http://127.0.0.1:${address.port}`);
+    });
+
+    after(async () => {
+        await new Promise<void>(resolve => node.close(() => resolve()));
+    });
+
+    it('an accepted transaction is built, signed and submitted once', async () => {
+        arrange();
+        assert.deepEqual(await api.submitWithSequenceRetry(5, signedTransaction), { txid: TXID, status: 'included', sequence: 5, resubmitted: false });
+        assert.deepEqual(signedWith, [5]);
+        assert.deepEqual(bodies, ['{"type":"transfer","sequence":5}']);
+    });
+
+    it('a refused sequence: the transaction is built and signed again with the sequence the node names, and submitted once more', async () => {
+        arrange(refusal(7));
+        assert.deepEqual(await api.submitWithSequenceRetry(5, signedTransaction), { txid: TXID, status: 'included', sequence: 7, resubmitted: true });
+        assert.deepEqual(signedWith, [5, 7]);
+        assert.deepEqual(bodies, ['{"type":"transfer","sequence":5}', '{"type":"transfer","sequence":7}']);
+    });
+
+    it('there is one second submission, never a loop: its refusal is thrown as it came', async () => {
+        arrange(refusal(7), refusal(9));
+        await assert.rejects(api.submitWithSequenceRetry(5, signedTransaction), (err: unknown) => err instanceof api.ApiError && err.code === 'ERR_INVALID_SEQUENCE' && (err.details as { expected: number }).expected === 9);
+        assert.deepEqual(signedWith, [5, 7]);
+        assert.equal(bodies.length, 2);
+    });
+
+    it('any other refusal, and a sequence refusal that names no usable sequence, is thrown without a second submission', async () => {
+        const once = async (answer: { status: number; body: unknown }, check: (err: api.ApiError) => boolean): Promise<void> => {
+            arrange(answer);
+            await assert.rejects(api.submitWithSequenceRetry(5, signedTransaction), (err: unknown) => err instanceof api.ApiError && check(err));
+            assert.deepEqual(signedWith, [5]);
+            assert.equal(bodies.length, 1);
+        };
+        await once(refusal(7, 'ERR_INSUFFICIENT_BALANCE'), err => err.code === 'ERR_INSUFFICIENT_BALANCE' && err.status === 400);
+        await once(refusal(undefined), err => err.code === 'ERR_INVALID_SEQUENCE');
+        await once(refusal(5), err => err.code === 'ERR_INVALID_SEQUENCE', );
+        await once(refusal('7'), err => err.code === 'ERR_INVALID_SEQUENCE');
+        await once(refusal(7.5), err => err.code === 'ERR_INVALID_SEQUENCE');
+        await once(refusal(0), err => err.code === 'ERR_INVALID_SEQUENCE');
+        await once({ status: 500, body: { error: 'ERR_INTERNAL' } }, err => err.status === 500);
+        // a failure of the signing itself is not a refusal of the node: nothing is submitted
+        arrange();
+        await assert.rejects(api.submitWithSequenceRetry(5, async () => { throw new Error('no key'); }), /no key/);
+        assert.equal(bodies.length, 0);
+    });
+});
+
+describe('Wallet history and cells from the read mirror', () => {
+    const OTHER = 'SQ3rUkEVJCHbfqoX3hJoAuGXvtkDdHcWhz';
+    const ROW = {
+        txid: 'a'.repeat(64), type: 'transfer', from: ACCOUNT, to: OTHER, amount: '1.5', asset: 'SBRIT', timestamp: 1760000000000, blockCount: 12, position: 0,
+        fee: { amount: '0.01', asset: 'SBRIT' },
+        balanceChanges: [{ address: ACCOUNT, role: 'sent', change: '-1.5' }, { address: ACCOUNT, role: 'fee', change: '-0.01' }, { address: OTHER, role: 'received', change: '1.5' }]
+    };
+    const CALL = { txid: 'b'.repeat(64), type: 'contract_call', from: ACCOUNT, to: CONTRACT, amount: '0', asset: 'SBRIT', timestamp: 1760000000001, blockCount: 11, position: 2, method: 'addKey', balanceChanges: [{ address: CONTRACT, role: 'contract', change: '0' }] };
+    const CELL_KEY = 'acc/' + ACCOUNT + ':balance SBRIT';
+    let read: Server;
+    /** What the read server answers on the wallet history route */
+    let page: unknown = {};
+    /** How the read server answers the cell route */
+    let cell: { status: number; body: unknown } = { status: 200, body: {} };
+    const hits: string[] = [];
+    const bodies: string[] = [];
+
+    before(async () => {
+        read = createServer((req, res) => {
+            hits.push(`${req.method} ${req.url}`);
+            let data = '';
+            req.on('data', chunk => { data += chunk; });
+            req.on('end', () => {
+                bodies.push(data);
+                const answer = (req.url || '').startsWith('/api/v1/cell') ? cell : { status: 200, body: page };
+                res.writeHead(answer.status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(answer.body));
+            });
+        });
+        await new Promise<void>(resolve => read.listen(0, '127.0.0.1', resolve));
+        const address = read.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        api.configureReadApi(`http://127.0.0.1:${address.port}`);
+    });
+
+    after(async () => {
+        api.configureReadApi('');
+        await new Promise<void>(resolve => read.close(() => resolve()));
+    });
+
+    function arrange(): void {
+        hits.length = 0;
+        bodies.length = 0;
+    }
+
+    it('asks the history of a whole wallet in one request and reads the page', async () => {
+        arrange();
+        page = { transactions: [ROW, CALL], next: 'cursor-1', height: 40 };
+        const first = await api.fetchWalletTransactions([ACCOUNT, OTHER]);
+        assert.deepEqual(hits, ['POST /api/v1/transactions/query']);
+        assert.deepEqual(JSON.parse(bodies[0]), { addresses: [ACCOUNT, OTHER], limit: 20 }, 'the page of 20 when no limit is given, and no before');
+        assert.equal(first.next, 'cursor-1');
+        assert.equal(first.height, 40);
+        assert.deepEqual(first.transactions[0], { ...ROW, method: undefined });
+        assert.deepEqual(first.transactions[1], { ...CALL, fee: undefined }, 'a transaction that paid no fee has none');
+
+        // the page of older transactions: before is the next of the previous page; the last page has no next
+        arrange();
+        page = { transactions: [], height: 40 };
+        const last = await api.fetchWalletTransactions([ACCOUNT], 5, 'cursor-1');
+        assert.deepEqual(JSON.parse(bodies[0]), { addresses: [ACCOUNT], limit: 5, before: 'cursor-1' });
+        assert.deepEqual(last, { transactions: [], next: null, height: 40 });
+    });
+
+    it('refuses a wallet history without an address before anything is sent, and reports a page it cannot read', async () => {
+        arrange();
+        await assert.rejects(api.fetchWalletTransactions([]), (err: unknown) => err instanceof api.ApiError && /at least one address/.test(err.message));
+        assert.equal(hits.length, 0);
+        const refused = async (answer: unknown, text: RegExp): Promise<void> => {
+            page = answer;
+            await assert.rejects(api.fetchWalletTransactions([ACCOUNT]), (err: unknown) => err instanceof api.ApiError && text.test(err.message), String(text));
+        };
+        await refused({ height: 40 }, /no "transactions" list/);
+        await refused({ transactions: [ROW] }, /"height"/);
+        await refused({ transactions: ['junk'], height: 40 }, /transaction that is not an object/);
+        await refused({ transactions: [{ ...ROW, asset: undefined }], height: 40 }, /"asset"/);
+        await refused({ transactions: [{ ...ROW, amount: 1.5 }], height: 40 }, /"amount"/);
+        await refused({ transactions: [{ ...ROW, balanceChanges: [] }], height: 40 }, /no "balanceChanges" list/);
+        await refused({ transactions: [{ ...ROW, balanceChanges: ['junk'] }], height: 40 }, /balance change that is not an object/);
+        await refused({ transactions: [{ ...ROW, balanceChanges: [{ address: ACCOUNT, role: 'burned', change: '-1' }] }], height: 40 }, /unknown role "burned"/);
+        await refused({ transactions: [{ ...ROW, balanceChanges: [{ address: ACCOUNT, role: 'sent', change: '1e3' }] }], height: 40 }, /not a decimal amount: "1e3"/);
+        await refused({ transactions: [{ ...ROW, fee: '0.01' }], height: 40 }, /fee that is not an object/);
+    });
+
+    it('reads one cell by its key, null while the mirror does not have it, and throws every other failure', async () => {
+        arrange();
+        cell = { status: 200, body: { key: CELL_KEY, value: { balance: '12.5' }, height: 40 } };
+        assert.deepEqual(await api.fetchCell(CELL_KEY), { key: CELL_KEY, value: { balance: '12.5' }, height: 40 });
+        assert.deepEqual(hits, [`GET /api/v1/cell?key=${encodeURIComponent(CELL_KEY)}`], 'the key is one value of the query');
+        // a cell that is not a record: its text
+        cell = { status: 200, body: { key: CELL_KEY, value: 'plain text', height: 41 } };
+        assert.equal((await api.fetchCell(CELL_KEY))?.value, 'plain text');
+        // the mirror does not have the cell: its 404 with the height it is at
+        cell = { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: 'No such cell', details: { height: 41 } } };
+        assert.equal(await api.fetchCell(CELL_KEY), null);
+        // a 404 of another kind is a failure, not an absent cell
+        cell = { status: 404, body: { error: 'not found' } };
+        await assert.rejects(api.fetchCell(CELL_KEY), (err: unknown) => err instanceof api.ApiError && err.status === 404);
+        cell = { status: 400, body: { error: 'ERR_INVALID_KEY', message: 'Bad key', details: { height: 41 } } };
+        await assert.rejects(api.fetchCell(CELL_KEY), (err: unknown) => err instanceof api.ApiError && err.status === 400 && err.code === 'ERR_INVALID_KEY');
+        cell = { status: 200, body: { key: CELL_KEY, value: null, height: 41 } };
+        await assert.rejects(api.fetchCell(CELL_KEY), (err: unknown) => err instanceof api.ApiError && /no "value" field/.test(err.message));
+        cell = { status: 200, body: { key: CELL_KEY, value: 'x' } };
+        await assert.rejects(api.fetchCell(CELL_KEY), (err: unknown) => err instanceof api.ApiError && /"height"/.test(err.message));
     });
 });
 

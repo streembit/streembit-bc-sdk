@@ -19,23 +19,46 @@
  * Every signature is made and verified with the context SIGNATURE_CONTEXT_TEXT; a scheme that takes no context
  * ignores it.
  *
+ * Which schemes sign and verify. A protocol version accepts the schemes CHAIN_SCHEMES of streembit-bc-types lists
+ * for it, and a scheme outside that list signs nothing and verifies nothing, whatever is implemented. No caller
+ * gives a version, and none is given to a caller. sign and verify here take it from the network of the program,
+ * stated once at its start with configureNetwork (NETWORK_VERSION of streembit-bc-types gives the version of a
+ * network), and so do the transaction builders; a transaction that exists is signed and validated by the version
+ * it carries, and a block by the version of its header.
+ * createKeyPair, keyPairOf, isKeyPair, isPublicKey and publicKeyBytes make no signature and apply no such rule.
+ *
  * A key or a signature that an envelope does not carry itself (keysource 'location', signaturesource 'hash')
  * has to be resolved by the caller before it comes here: verify throws for such an envelope.
  */
 
-import { getCrypto, hexToBytes, utf8ToBytes } from 'streembit-bc-crypto';
-import type { PublicKey } from 'streembit-bc-crypto';
-import { SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
-import type { SignatureScheme, SignerPublicKey, TxSignParam, SignatureEnvelope } from 'streembit-bc-types';
+import { getCrypto } from 'streembit-bc-crypto';
+import type { NetworkName, SignatureScheme, SignerPublicKey, TxSignParam, SignatureEnvelope } from 'streembit-bc-types';
+import { carriedKey, signForVersion, verifyForVersion, stateNetwork, statedNetwork, statedVersion, statedChainId } from './versioned';
 
-const CONTEXT = utf8ToBytes(SIGNATURE_CONTEXT_TEXT);
+/**
+ * Registers the network of this program, once, at its start: mainnet, testnet or devnet. It is the one thing a
+ * program states about the chain. Transactions are built, and data is signed and verified, for that network from
+ * then on: its protocol version is NETWORK_VERSION of streembit-bc-types, the schemes the version accepts are
+ * CHAIN_SCHEMES and its chain ids are NETWORK_CHAIN_IDS.
+ *
+ * A network can have more than one chain, so that developers and testers can run a second one. chainId names the
+ * chain; when it is left out the chain is the first of the network's list, which is what a user on mainnet and
+ * every program that names none gets. Throws for a name that is not one of NETWORKS and for a chain id that is
+ * not one of the network's: nothing is registered then, and a program that is not registered builds, signs and
+ * verifies nothing.
+ */
+export function configureNetwork(name: NetworkName, chainId?: number): void {
+    stateNetwork(name, chainId);
+}
 
-/** The public key in the crypto package's shape; throws when the key is not carried itself */
-function carriedKey(key: SignerPublicKey): PublicKey {
-    if (!key || key.keysource !== 'key') {
-        throw new Error('The public key is not resolved: its keysource is not "key"');
-    }
-    return { publickey: key.publickey, scheme: key.scheme };
+/** The chain id registered with configureNetwork; 0 while no network is registered. */
+export function configuredChainId(): number {
+    return statedNetwork() ? statedChainId() : 0;
+}
+
+/** The network stated with configureNetwork; an empty string while none is stated. */
+export function configuredNetwork(): NetworkName | '' {
+    return statedNetwork();
 }
 
 /** True when the scheme can be used here: the crypto package has a provider for it and the provider is implemented. Never throws. */
@@ -64,38 +87,21 @@ export function keyPairOf(keysecret: string, scheme: SignatureScheme): TxSignPar
 /**
  * Signs the data (hex) with the key pair and gives the signature envelope, its fields in the order they are
  * written everywhere: keysource, publickey, scheme, signature, signaturesource. The envelope carries the public
- * key of the pair as given; isKeyPair tells whether the secret belongs to it.
+ * key of the pair as given; isKeyPair tells whether the secret belongs to it. Throws while no network is stated,
+ * and for a scheme the protocol version of the stated network does not accept.
  */
 export async function sign(dataHex: string, key: TxSignParam): Promise<SignatureEnvelope> {
-    const publicKey = carriedKey(key);
-    const signature = await getCrypto(key.scheme).sign(hexToBytes(dataHex), { keysecret: key.keysecret, scheme: key.scheme }, { context: CONTEXT });
-    return { keysource: 'key', publickey: [...publicKey.publickey], scheme: key.scheme, signature: signature.signature, signaturesource: 'signature' };
+    return signForVersion(dataHex, key, statedVersion());
 }
 
 /**
  * True when the envelope's signature verifies over the data (hex) with the envelope's public key, both in the
- * written form of the envelope's scheme. False for anything else, a scheme that is not implemented included.
- * Throws for an envelope that is not resolved: its key is a location or its signature a hash.
+ * written form of the envelope's scheme, and the protocol version of the stated network accepts the scheme. False
+ * for anything else, a scheme that is not implemented or not accepted included. Throws while no network is stated,
+ * and for an envelope that is not resolved: its key is a location or its signature a hash.
  */
 export function verify(dataHex: string, envelope: SignatureEnvelope): boolean {
-    if (!envelope) {
-        return false;
-    }
-    if (envelope.keysource === 'location') {
-        throw new Error('The signature envelope is not resolved: its public key is a location');
-    }
-    if (envelope.signaturesource === 'hash') {
-        throw new Error('The signature envelope is not resolved: its signature is a hash');
-    }
-    if (envelope.keysource !== 'key' || envelope.signaturesource !== 'signature') {
-        return false;
-    }
-    try {
-        const provider = getCrypto(envelope.scheme);
-        return provider.verify(hexToBytes(dataHex), { scheme: envelope.scheme, signature: envelope.signature }, { publickey: envelope.publickey, scheme: envelope.scheme }, { context: CONTEXT });
-    } catch {
-        return false;
-    }
+    return verifyForVersion(dataHex, envelope, statedVersion());
 }
 
 /** True when the key is carried itself and is well formed for its scheme. Never throws. */

@@ -15,6 +15,7 @@ import { blake2b256 } from './hashing';
 import { base58Decode, base58checkDecode, base58checkEncode, base58checkDecodeWithVersion } from './base58';
 import { utf8ToBytes, concat } from './encoding';
 import { publicKeyBytes } from './signing';
+import { statedChainId } from './versioned';
 import { bech32, bech32m } from '@scure/base';
 
 export type AddressType = 'user' | 'contract';
@@ -39,9 +40,10 @@ export function createUserAddress(publicKey: SignerPublicKey): string {
  * Contract address of a deployed contract: Blake2b-256(filePath || deployer public key || chainId), the
  * deployer's public key as the bytes its scheme defines, chainId as 4 bytes big-endian. The file path is
  * the contract's canonical path under the node's contract folder, so a contract keeps its identity across
- * code upgrades.
+ * code upgrades. The chain id is the one the program registered with configureNetwork: throws while no network
+ * is stated.
  */
-export function createContractAddress(filePath: string, deployerPubKey: SignerPublicKey, chainId: number): string {
+export function createContractAddress(filePath: string, deployerPubKey: SignerPublicKey): string {
     if (!filePath || filePath.trim().length === 0) {
         throw new Error('File path is required to derive contract address');
     }
@@ -54,25 +56,20 @@ export function createContractAddress(filePath: string, deployerPubKey: SignerPu
     } catch {
         throw new Error('Deployer public key must be a well-formed public key of its scheme');
     }
-    if (!Number.isInteger(chainId) || chainId < 0 || chainId > 0xffffffff) {
-        throw new Error('chainId must be an unsigned 32-bit integer');
-    }
     const chainIdBytes = new Uint8Array(4);
-    new DataView(chainIdBytes.buffer).setUint32(0, chainId, false);
+    new DataView(chainIdBytes.buffer).setUint32(0, statedChainId(), false);
     const preimage = concat(utf8ToBytes(filePath), keyBytes, chainIdBytes);
     return base58checkEncode(ADDRESS_PREFIX_CONTRACT, blake2b256(preimage), ADDRESS_VERSION_LENGTH);
 }
 
 /**
  * Contract address from a 32-byte contract id: Blake2b-256("SB-CID" || chainId || cid32), chainId as
- * 4 bytes little-endian.
+ * 4 bytes little-endian. The chain id is the one the program registered with configureNetwork: throws while no
+ * network is stated.
  */
-export function encodeContractAddress(chainId: number, cid: Uint8Array): string {
-    if (!Number.isInteger(chainId) || chainId < 0 || chainId > 0xffffffff) {
-        throw new Error('chainId must be an unsigned 32-bit integer');
-    }
+export function encodeContractAddress(cid: Uint8Array): string {
     const chainIdBytes = new Uint8Array(4);
-    new DataView(chainIdBytes.buffer).setUint32(0, chainId, true);
+    new DataView(chainIdBytes.buffer).setUint32(0, statedChainId(), true);
     const preimage = concat(utf8ToBytes('SB-CID'), chainIdBytes, cid);
     return base58checkEncode(ADDRESS_PREFIX_CONTRACT, blake2b256(preimage), ADDRESS_VERSION_LENGTH);
 }

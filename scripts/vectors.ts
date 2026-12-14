@@ -2,10 +2,9 @@
  * npm run vectors
  *
  * Writes tests/wallet-vectors.json: the values the wallet core must reproduce byte for byte, for the signature
- * schemes secp256k1 and ed25519. Everything that has an implementation outside this package and outside the crypto
+ * schemes secp256k1, ed25519 and ed25519+ml-dsa-65, and the creator approvals of tests/block-vectors.json. Everything that has an implementation outside this package and outside the crypto
  * package is produced by that implementation, not by src/: the keys by bip39, bip32 and tiny-secp256k1; the ECDSA
- * signatures by tiny-secp256k1, which emits low-S; SHA-256, RIPEMD-160, the scrypt key and AES-256-GCM by node:crypto
- * (OpenSSL); Blake2b by blakejs; Base32 and the key strings by the code written out below. Only the deterministic
+ * signatures by tiny-secp256k1, which emits low-S; SHA-256 and RIPEMD-160 by node:crypto (OpenSSL); Blake2b by blakejs; Base32 and the key strings by the code written out below. Only the deterministic
  * JSON and the Base58Check encoding, which exist nowhere else, come from src/.
  *
  * ed25519, the scheme of a new wallet: the secret of an address is derived by SLIP-0010, written out below on
@@ -13,6 +12,24 @@
  * are made by @noble/curves (the crypto package makes both with node:crypto). An ed25519 signature is
  * deterministic, so the vectors hold the signature and the transaction id of a signed transfer, and the tests
  * compare them as they are.
+ *
+ * ed25519+ml-dsa-65, the scheme protocol version 1 accepts and so the scheme of a new wallet: a key has two parts.
+ * The Ed25519 part is the ed25519 key above, at the same path. The ML-DSA-65 part: its 32-byte seed is the private
+ * key of the BIP32 node at m/44'/<coin type>'/<account>'/1'/<index>', derived by bip32 and tiny-secp256k1, and its
+ * public key and signature are made by @noble/post-quantum (the crypto package makes both with node:crypto). The
+ * secret and the key strings hold the two parts as fields, written out below. An ML-DSA signature is hedged, two
+ * signatures of the same data differ, so the vectors hold a signature made here that the SDK must verify, and the
+ * tests verify a signature of the SDK with the implementations used here. Both parts sign with the context
+ * "streembit"; Ed25519 takes none.
+ *
+ * tests/block-vectors.json: the cases of the file keep their transactions' amounts, timestamps and placeholder
+ * signatures. This script writes everything that follows from them and from the chain id: the chain id of the
+ * header and of each transaction, the transaction ids, the verdicts of the attestation, the creator signature
+ * preimage, its hash and the block hash, each written out below without the SDK's block code, and the creator's
+ * key and approval: an ed25519+ml-dsa-65 signature over the preimage hash, made as above. The transaction
+ * signatures and the attestation key and signature of those blocks are placeholders.
+ *
+ * The chain id of every vector is CHAIN_ID.DEVNET_1 of streembit-bc-types; no chain id is written here as a number.
  *
  * The mnemonic and keys below are public test values. Never use them for anything but tests.
  *
@@ -24,21 +41,27 @@ import * as path from 'node:path';
 import { createHash, createHmac, createCipheriv, randomBytes, scryptSync } from 'node:crypto';
 import * as blake from 'blakejs';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { mnemonicToSeedSync } from 'bip39';
 import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
-import { ADDRESS_PREFIX_USER, ADDRESS_PREFIX_CONTRACT, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
+import { ADDRESS_PREFIX_USER, ADDRESS_PREFIX_CONTRACT, AssetId, CHAIN_ID, ContractLocation, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
 import type { Transaction, ContractCallTransaction, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 
-import { encodeDeterministicJSON, base58checkEncode, serializeForSigning, STREEMBIT_COIN_TYPE, DEFAULT_SCRYPT_PARAMS, WALLET_KDF } from '../src';
+import { encodeDeterministicJSON, base58checkEncode, serializeForSigning, STREEMBIT_COIN_TYPE, WALLET_KDF } from '../src';
 
 const TEST_MNEMONIC = `${'abandon '.repeat(23)}art`;
 const REFUSED_MNEMONIC = `${'abandon '.repeat(11)}about`;
 const TEST_PASSWORD = 'Wallet-Vectors#2026';
-const CHAIN_ID = 1337;
+/** The chain of the vectors: the first chain of devnet */
+const CHAIN = CHAIN_ID.DEVNET_1;
 const VERSION = 1;
 const SCHEME = 'secp256k1';
 const ED25519 = 'ed25519';
+const HYBRID = 'ed25519+ml-dsa-65';
+/** The context every signature is made with; a scheme that takes none ignores it */
+const CONTEXT = Buffer.from('streembit', 'utf8');
+const BLOCK_VECTORS_PATH = path.join('tests', 'block-vectors.json');
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 interface Account {
@@ -121,6 +144,70 @@ function ed25519Sign(dataHex: string, secretHex: string): string {
     return b32(ed25519.sign(Buffer.from(dataHex, 'hex'), Buffer.from(secretHex, 'hex')));
 }
 
+/** An account of the scheme ed25519+ml-dsa-65: the two parts of its key, each with its path, and the key as the SDK holds it */
+interface HybridAccount {
+    account: number;
+    index: number;
+    /** the path of the Ed25519 part, then of the ML-DSA-65 part */
+    paths: [string, string];
+    ed25519SeedHex: string;
+    ed25519PublicKeyHex: string;
+    mldsaSeedHex: string;
+    /** Blake2b-256 of the 1,952 bytes of the ML-DSA-65 public key */
+    mldsaPublicKeyHash: string;
+    key: TxSignParam;
+    address: string;
+    publicKeyString: string;
+    secretString: string;
+}
+
+/** Entries as fields: their count (1 byte), then each entry with its length (2 bytes, big-endian). The secret of a hybrid scheme and the body of its key strings. */
+function entryFields(entries: Uint8Array[]): Buffer {
+    return Buffer.concat([Buffer.from([entries.length]), ...entries.flatMap(entry => [Buffer.from([entry.length >>> 8, entry.length & 0xff]), Buffer.from(entry)])]);
+}
+
+/** The key string of a hybrid scheme, format version 2: kind (1) | format version (1) | scheme name length (1) | scheme name | the entries as fields | checksum (4) */
+function entriesKeyString(kind: number, entries: Uint8Array[], scheme: string): string {
+    const fields = Buffer.concat([Buffer.from([kind, 2, scheme.length]), Buffer.from(scheme, 'ascii'), entryFields(entries)]);
+    return b32(Buffer.concat([fields, sha256(sha256(fields)).subarray(0, 4)]));
+}
+
+/**
+ * The ed25519+ml-dsa-65 account: the Ed25519 seed by SLIP-0010 at m/44'/<coin type>'/<account>'/0'/<index>', the
+ * ML-DSA-65 seed the BIP32 private key at m/44'/<coin type>'/<account>'/1'/<index>'. The public key has the two
+ * keys as its entries, Ed25519 first; the address is hashed from the two keys joined in that order.
+ */
+function deriveHybridAccount(seed: Buffer, accountIndex: number, addressIndex: number): HybridAccount {
+    const ed25519Path = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0'/${addressIndex}'`;
+    const mldsaPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/1'/${addressIndex}'`;
+    const ed25519Seed = slip10Ed25519(seed, [44, STREEMBIT_COIN_TYPE, accountIndex, 0, addressIndex]);
+    const ed25519PublicKey = ed25519.getPublicKey(ed25519Seed);
+    const node = BIP32Factory(ecc).fromSeed(seed).derivePath(mldsaPath);
+    if (!node.privateKey) throw new Error(`[vectors] No private key at ${mldsaPath}`);
+    const mldsaSeed = Buffer.from(node.privateKey);
+    const mldsaPublicKey = ml_dsa65.keygen(mldsaSeed).publicKey;
+    return {
+        account: accountIndex,
+        index: addressIndex,
+        paths: [ed25519Path, mldsaPath],
+        ed25519SeedHex: hex(ed25519Seed),
+        ed25519PublicKeyHex: hex(ed25519PublicKey),
+        mldsaSeedHex: hex(mldsaSeed),
+        mldsaPublicKeyHash: blake2b256(Buffer.from(mldsaPublicKey)).toString('hex'),
+        key: { keysecret: b32(entryFields([ed25519Seed, mldsaSeed])), keysource: 'key', publickey: [b32(ed25519PublicKey), b32(mldsaPublicKey)], scheme: HYBRID },
+        address: userAddress(Buffer.concat([ed25519PublicKey, mldsaPublicKey]), HYBRID),
+        publicKeyString: entriesKeyString(0x78, [ed25519PublicKey, mldsaPublicKey], HYBRID),
+        secretString: entriesKeyString(0x90, [ed25519Seed, mldsaSeed], HYBRID)
+    };
+}
+
+/** The two signatures of the hybrid over the data as it is, in Base32: Ed25519 by @noble/curves, ML-DSA-65 by @noble/post-quantum with the context. */
+function hybridSign(dataHex: string, account: HybridAccount): string[] {
+    const data = Buffer.from(dataHex, 'hex');
+    const secretKey = ml_dsa65.keygen(Buffer.from(account.mldsaSeedHex, 'hex')).secretKey;
+    return [b32(ed25519.sign(data, Buffer.from(account.ed25519SeedHex, 'hex'))), b32(ml_dsa65.sign(data, secretKey, { context: CONTEXT }))];
+}
+
 function deriveAccount(seed: Buffer, accountIndex: number, addressIndex: number): Account {
     const derivationPath = `m/44'/${STREEMBIT_COIN_TYPE}'/${accountIndex}'/0/${addressIndex}`;
     const node = BIP32Factory(ecc).fromSeed(seed).derivePath(derivationPath);
@@ -169,7 +256,10 @@ function ecdsaSign(dataHex: string, privateKeyHex: string): string {
 }
 
 /** The signature envelope of an account over the data, made with the scheme of the account's key; its fields in the order keysource, publickey, scheme, signature, signaturesource. */
-function envelope(dataHex: string, account: Account): TransactionSignature {
+function envelope(dataHex: string, account: Account | HybridAccount): TransactionSignature {
+    if ('mldsaSeedHex' in account) {
+        return { keysource: 'key', publickey: account.key.publickey, scheme: account.key.scheme, signature: hybridSign(dataHex, account), signaturesource: 'signature' };
+    }
     const signature = account.key.scheme === ED25519 ? ed25519Sign(dataHex, account.privateKeyHex) : ecdsaSign(dataHex, account.privateKeyHex);
     return { keysource: 'key', publickey: account.key.publickey, scheme: account.key.scheme, signature: [signature], signaturesource: 'signature' };
 }
@@ -196,14 +286,14 @@ function createSalt(saltData: string): string {
     return blake2b256(Buffer.from(encodeDeterministicJSON(saltData))).toString('hex').substring(0, 32);
 }
 
-function signedTransaction(tx: Transaction, signer: Account): { tx: Transaction; preimageHex: string; txid: string } {
+function signedTransaction(tx: Transaction, signer: Account | HybridAccount): { tx: Transaction; preimageHex: string; txid: string } {
     const preimageHex = serializeForSigning(tx);
     tx.signature = [envelope(preimageHex, signer)];
     return { tx, preimageHex, txid: txid(tx) };
 }
 
 /** A second signer's detached signature over the same preimage, and the pending-store id of the unsigned call. */
-function cosigned(call: { tx: Transaction; preimageHex: string; txid: string }, cosigner: Account): { tx: Transaction; preimageHex: string; txid: string; cosignature: TransactionSignature; pendingTxId: string } {
+function cosigned(call: { tx: Transaction; preimageHex: string; txid: string }, cosigner: Account | HybridAccount): { tx: Transaction; preimageHex: string; txid: string; cosignature: TransactionSignature; pendingTxId: string } {
     return {
         ...call,
         cosignature: envelope(call.preimageHex, cosigner),
@@ -211,11 +301,111 @@ function cosigned(call: { tx: Transaction; preimageHex: string; txid: string }, 
     };
 }
 
-/** OpenSSL scrypt with the default parameters and AES-256-GCM. */
+/** JSON with the keys sorted at every level and no whitespace: the deterministic JSON of the chain, written out here */
+function sortedJson(value: unknown): string {
+    if (Array.isArray(value)) {
+        return `[${value.map(item => sortedJson(item)).join(',')}]`;
+    }
+    if (value !== null && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        const keys = Object.keys(record).filter(key => record[key] !== undefined).sort();
+        return `{${keys.map(key => `${JSON.stringify(key)}:${sortedJson(record[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+interface BlockCase {
+    amounts: string[];
+    txids: string[];
+    totalValue: string;
+    preimageHex: string;
+    preimageHashHex: string;
+    blockHash: string;
+    signature: string[];
+    block: {
+        header: {
+            chainId: number;
+            version: number;
+            txRoot: string;
+            timestamp: number;
+            parentHash: string;
+            attestation: { verdicts: { txid: string; valid: boolean }[] } & Record<string, unknown>;
+            creatorApproval: Record<string, unknown>;
+        };
+        transactions: Transaction[];
+    };
+}
+
+/**
+ * Writes the block vectors for the chain of the vectors. Of each case the amounts, the timestamps, the parent hash
+ * and the placeholder signatures stay; everything computed from them is written again:
+ *   transaction id            as txid above
+ *   attestation hash          Blake2b-256 of the sorted JSON of the header's attestation
+ *   creator signature preimage  chainId (u32 LE) || timestamp (u64 LE) || the transaction ids as text || total value
+ *                             || creator id || parentHash (32 bytes) || attestation hash (32 bytes)
+ *   block hash                Blake2b-256 of the sorted JSON of chainId, version, txRoot, timestamp, parentHash
+ *                             and attestation
+ * and the creator approval, a signature of the creator over the Blake2b-256 of the preimage.
+ */
+function writeBlockVectors(creator: HybridAccount): void {
+    const blockVectorsPath = path.resolve(__dirname, '..', BLOCK_VECTORS_PATH);
+    const blockVectors = JSON.parse(fs.readFileSync(blockVectorsPath, 'utf8')) as { key: TxSignParam; creatorId: string; note: string; cases: Record<string, BlockCase> };
+    blockVectors.key = creator.key;
+    blockVectors.note = `The chain id is CHAIN_ID.DEVNET_1 of streembit-bc-types. The transaction ids, the preimage, its hash and the block hash are computed by scripts/vectors.ts without the SDK's block code. The creator approval is a signature envelope of the scheme ${HYBRID}, made by scripts/vectors.ts with @noble/curves and @noble/post-quantum over the preimage hash of the case; the transaction signatures and the attestation key and signature are placeholders, opaque to the SDK. The key is a public test value.`;
+    for (const blockCase of Object.values(blockVectors.cases)) {
+        const header = blockCase.block.header;
+        header.chainId = CHAIN;
+        const before = blockCase.block.transactions.map(tx => txid(tx));
+        for (const tx of blockCase.block.transactions) {
+            tx.chainId = CHAIN;
+        }
+        const txids = blockCase.block.transactions.map(tx => txid(tx));
+        blockCase.txids = txids;
+        // a verdict names a transaction of the block by its id
+        header.attestation.verdicts = header.attestation.verdicts.map(verdict => {
+            const index = before.indexOf(verdict.txid);
+            const known = index >= 0 ? index : blockCase.txids.indexOf(verdict.txid);
+            if (known < 0) {
+                throw new Error(`A verdict of the block vectors names no transaction of its block: ${verdict.txid}`);
+            }
+            return { ...verdict, txid: txids[known] };
+        });
+        const attestationHash = blake2b256(Buffer.from(sortedJson(header.attestation), 'utf8'));
+        const chainIdLE = Buffer.alloc(4);
+        chainIdLE.writeUInt32LE(header.chainId, 0);
+        const timestampLE = Buffer.alloc(8);
+        timestampLE.writeBigUInt64LE(BigInt(header.timestamp), 0);
+        const preimage = Buffer.concat([
+            chainIdLE,
+            timestampLE,
+            Buffer.from(txids.join(''), 'utf8'),
+            Buffer.from(blockCase.totalValue, 'utf8'),
+            Buffer.from(blockVectors.creatorId, 'utf8'),
+            Buffer.from(header.parentHash, 'hex'),
+            attestationHash
+        ]);
+        blockCase.preimageHex = preimage.toString('hex');
+        blockCase.preimageHashHex = blake2b256(preimage).toString('hex');
+        blockCase.blockHash = blake2b256(Buffer.from(sortedJson({ chainId: header.chainId, version: header.version, txRoot: header.txRoot, timestamp: header.timestamp, parentHash: header.parentHash, attestation: header.attestation }), 'utf8')).toString('hex');
+        const approval = envelope(blockCase.preimageHashHex, creator);
+        blockCase.signature = approval.signature;
+        header.creatorApproval = { creatorId: blockVectors.creatorId, keysource: approval.keysource, publickey: approval.publickey, scheme: approval.scheme, signature: approval.signature, signaturesource: approval.signaturesource };
+    }
+    fs.writeFileSync(blockVectorsPath, JSON.stringify(blockVectors, null, 2) + '\n');
+    console.log(`[vectors] Wrote the blocks and the creator approvals of ${BLOCK_VECTORS_PATH} for chain id ${CHAIN}`);
+}
+
+/**
+ * The key derivation setting of the sealed payload below: a light one. The tests that open the payload check a rule
+ * of the SDK, which does not depend on the strength of the setting.
+ */
+const LIGHT_KDF = { N: 16, r: 1, p: 1, dkLen: 32 };
+
+/** A sealed payload of a wallet file, made with node:crypto: scrypt with the light setting and AES-256-GCM. */
 function encryptPayload(data: string, password: string): Record<string, unknown> {
     const salt = randomBytes(32);
     const iv = randomBytes(16);
-    const params = DEFAULT_SCRYPT_PARAMS;
+    const params = LIGHT_KDF;
     const key = scryptSync(password, salt, params.dkLen, { N: params.N, r: params.r, p: params.p, maxmem: 128 * params.r * (params.N + params.p + 1) + 1024 });
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     const encrypted = Buffer.concat([cipher.update(data, 'utf8'), cipher.final()]);
@@ -231,7 +421,7 @@ async function main(): Promise<void> {
     const sender = accounts[0];
     const recipient = accounts[1];
     const cid32 = 'ef'.repeat(32);
-    const contract = contractAddress(CHAIN_ID, Buffer.from(cid32, 'hex'));
+    const contract = contractAddress(CHAIN, Buffer.from(cid32, 'hex'));
     const deployedPath = 'dist/node/smart-contracts/governance/governance_v1.js';
     const specCid32 = '11'.repeat(32);
 
@@ -242,7 +432,7 @@ async function main(): Promise<void> {
 
     const transfer = signedTransaction({
         version: VERSION,
-        chainId: CHAIN_ID,
+        chainId: CHAIN,
         type: TxType.TRANSFER,
         from: sender.address,
         to: recipient.address,
@@ -257,7 +447,7 @@ async function main(): Promise<void> {
 
     const contractCall = cosigned(signedTransaction({
         version: VERSION,
-        chainId: CHAIN_ID,
+        chainId: CHAIN,
         type: TxType.CONTRACT_CALL,
         from: sender.address,
         to: contract,
@@ -279,7 +469,7 @@ async function main(): Promise<void> {
     const ed25519Accounts = [deriveEd25519Account(seed, 0, 0), deriveEd25519Account(seed, 0, 1), deriveEd25519Account(seed, 1, 0)];
     const ed25519Transfer = signedTransaction({
         version: VERSION,
-        chainId: CHAIN_ID,
+        chainId: CHAIN,
         type: TxType.TRANSFER,
         from: ed25519Accounts[0].address,
         to: ed25519Accounts[1].address,
@@ -292,9 +482,45 @@ async function main(): Promise<void> {
         signature: []
     } as unknown as Transaction, ed25519Accounts[0]);
 
+    const hybridAccounts = [deriveHybridAccount(seed, 0, 0), deriveHybridAccount(seed, 0, 1), deriveHybridAccount(seed, 1, 0)];
+    const hybridTransfer = signedTransaction({
+        version: VERSION,
+        chainId: CHAIN,
+        type: TxType.TRANSFER,
+        from: hybridAccounts[0].address,
+        to: hybridAccounts[1].address,
+        amount: '12.5',
+        asset: AssetId.SBRIT,
+        sequence: 1,
+        timestamp: 1760000000000,
+        salt: createSalt('wallet-vectors hybrid transfer'),
+        fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+        signature: []
+    } as unknown as Transaction, hybridAccounts[0]);
+    const hybridContractCall = cosigned(signedTransaction({
+        version: VERSION,
+        chainId: CHAIN,
+        type: TxType.CONTRACT_CALL,
+        from: hybridAccounts[0].address,
+        to: contract,
+        amount: '0',
+        asset: AssetId.SBRIT,
+        sequence: 2,
+        timestamp: 1760000001000,
+        salt: createSalt('wallet-vectors hybrid contract call'),
+        fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+        signature: [],
+        data: encodeDeterministicJSON({ validatorId: 'v1' }, { asHex: true }),
+        method: 'register',
+        codeHash: 'ab'.repeat(32),
+        sandboxHash: 'cd'.repeat(32),
+        cid: contract,
+        location: ContractLocation.FS
+    } as unknown as Transaction, hybridAccounts[0]), hybridAccounts[1]);
+
     const vectors = {
         generatedBy: { repository: pkg.name, version: pkg.version, generatedAt: new Date().toISOString() },
-        chainId: CHAIN_ID,
+        chainId: CHAIN,
         version: VERSION,
         scheme: SCHEME,
         mnemonic: TEST_MNEMONIC,
@@ -302,8 +528,8 @@ async function main(): Promise<void> {
         seed: seed.toString('hex'),
         accounts,
         contractAddress: { cid32, address: contract },
-        deployedContractAddress: { filePath: deployedPath, address: deployedContractAddress(deployedPath, sender, CHAIN_ID) },
-        idContractAddress: { cid32: specCid32, address: contractAddress(CHAIN_ID, Buffer.from(specCid32, 'hex')) },
+        deployedContractAddress: { filePath: deployedPath, address: deployedContractAddress(deployedPath, sender, CHAIN) },
+        idContractAddress: { cid32: specCid32, address: contractAddress(CHAIN, Buffer.from(specCid32, 'hex')) },
         encoding: { input: { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: '10n' }, note: 'input.big is the BigInt 10n and input.u is undefined in the encoder call', json: encodeDeterministicJSON(encodingInput, { asString: true }) },
         hashes: {
             input: hashInput,
@@ -323,10 +549,16 @@ async function main(): Promise<void> {
             signature: { dataHex: signatureDataHex, envelope: envelope(signatureDataHex, ed25519Accounts[0]) },
             transfer: ed25519Transfer
         },
+        hybrid: {
+            scheme: HYBRID,
+            accounts: hybridAccounts,
+            signature: { dataHex: signatureDataHex, envelope: envelope(signatureDataHex, hybridAccounts[0]) },
+            transfer: hybridTransfer,
+            contractCall: hybridContractCall
+        },
         walletFile: {
             password: TEST_PASSWORD,
             mnemonic: TEST_MNEMONIC,
-            payload: encryptPayload(JSON.stringify({ mnemonic: TEST_MNEMONIC }), TEST_PASSWORD),
             refusedPayload: encryptPayload(JSON.stringify({ mnemonic: REFUSED_MNEMONIC }), TEST_PASSWORD)
         }
     };
@@ -334,6 +566,7 @@ async function main(): Promise<void> {
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
     fs.writeFileSync(outputPath, JSON.stringify(vectors, null, 2) + '\n');
     console.log(`[vectors] Wrote ${path.relative(process.cwd(), outputPath)} for ${pkg.name} ${pkg.version}`);
+    writeBlockVectors(hybridAccounts[0]);
 }
 
 main().catch((err: unknown) => {

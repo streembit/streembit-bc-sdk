@@ -5,8 +5,9 @@
  * set attestation. The creator approval is excluded, so the hash is fixed before the block is signed.
  * Creator signature preimage: chainId (u32 LE) || timestamp (u64 LE) || concatenated txids || total value
  * || creatorId || parentHash (32 bytes) || attestation hash (32 bytes); the creator signs Blake2b-256 of it
- * with the SDK's sign() and the scheme of the creator's key. The creator approval is the signature envelope with
- * the creator's id.
+ * with the scheme of the creator's key. The creator approval is the signature envelope with the creator's id.
+ * The scheme has to be one the protocol version of the block header accepts (header.version, CHAIN_SCHEMES of
+ * streembit-bc-types): signBlockAsCreator refuses any other and verifyCreatorSignature is false for it.
  * Attestation hash: Blake2b-256 of the deterministic JSON of the header's set attestation, signature included,
  * so the creator's signature covers the validator's verdicts and signature.
  * Total value: the sum of the non-zero transaction amounts as a decimal string, "0" when there is none.
@@ -19,7 +20,7 @@ import type { Block, BlockHeader, CreatorApproval, SetAttestation, Transaction, 
 import { Dec } from './decimal';
 import { encodeDeterministicJSON, bytesToHex, hexToBytes, concat, utf8ToBytes, encodeU32LE, encodeU64LE } from './encoding';
 import { blake2b256 } from './hashing';
-import { sign, verify } from './signing';
+import { signForVersion, verifyForVersion } from './versioned';
 import { computeTxId } from './transaction';
 
 function getTotalValueFromTransactions(transactions: Transaction[]): string {
@@ -79,7 +80,7 @@ function creatorSignatureHashHex(block: Block, creatorId: string): string {
 
 /** A copy of the block with the creator approval set: creatorId and the signature envelope of the creator's key pair. */
 export async function signBlockAsCreator(block: Block, creatorId: string, key: TxSignParam): Promise<Block> {
-    const envelope = await sign(creatorSignatureHashHex(block, creatorId), key);
+    const envelope = await signForVersion(creatorSignatureHashHex(block, creatorId), key, block.header.version);
     const creatorApproval: CreatorApproval = { creatorId, keysource: envelope.keysource, publickey: envelope.publickey, scheme: envelope.scheme, signature: envelope.signature, signaturesource: envelope.signaturesource };
     const header: BlockHeader = { ...block.header, creatorApproval };
     return { header, transactions: block.transactions };
@@ -92,5 +93,5 @@ export function verifyCreatorSignature(block: Block): boolean {
         return false;
     }
     const envelope = { keysource: approval.keysource, publickey: approval.publickey, scheme: approval.scheme, signature: approval.signature, signaturesource: approval.signaturesource };
-    return verify(creatorSignatureHashHex(block, approval.creatorId), envelope);
+    return verifyForVersion(creatorSignatureHashHex(block, approval.creatorId), envelope, block.header.version);
 }

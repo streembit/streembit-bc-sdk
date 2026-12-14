@@ -7,7 +7,11 @@
  * Scheme: the signature scheme of the wallet's keys, written when the file is created and never changed. Every
  * address of the wallet is derived with it, so every client that opens the file derives the same keys and
  * addresses from the same phrase. A recovery phrase carries no scheme: a wallet restored from its phrase gets
- * DEFAULT_WALLET_SCHEME unless the scheme of the wallet is given. A file without a scheme is refused.
+ * walletSchemeOf(network), the scheme of a new wallet of its network, unless the scheme of the wallet is given. A file without a scheme is refused.
+ * Network: the network the wallet belongs to, one of NETWORKS of streembit-bc-types, given when the file is created.
+ * It decides which schemes a new wallet may have: the protocol version of the network (NETWORK_VERSION) and the
+ * schemes that version accepts (CHAIN_SCHEMES). A file is not created with any other scheme, because a key of
+ * such a scheme could sign nothing on that network.
  * Key derivation: scrypt (RFC 7914) with the stored parameters; the 32-byte output is the AES key.
  * Password: checked and derived from in its Unicode NFC form, so the same visible password opens the file
  * whether its accented letters were typed or pasted precomposed or as a letter and a combining mark.
@@ -20,18 +24,33 @@
  */
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
-import { SCHEME_ED25519 } from 'streembit-bc-types';
-import type { SignatureScheme } from 'streembit-bc-types';
+import { CHAIN_SCHEMES, NETWORK_VERSION } from 'streembit-bc-types';
+import type { SignatureScheme, NetworkName } from 'streembit-bc-types';
 import { bytesToBase64, base64ToBytes, utf8ToBytes, bytesToUtf8, randomBytes } from './encoding';
 import { validateMnemonic, normalizeMnemonic } from './keys';
 import { isSchemeImplemented } from './signing';
+import { isSchemeAccepted, isNetworkName, unknownNetworkText } from './versioned';
 import type { WalletMetadata } from './metadata';
 
 export const WALLET_VERSION = 1;
 export const WALLET_KDF = 'scrypt';
 
-/** The signature scheme of a new wallet, and of a wallet restored from its phrase when no scheme is given */
-export const DEFAULT_WALLET_SCHEME: SignatureScheme = SCHEME_ED25519;
+/**
+ * The signature scheme of a new wallet of the network, and of a wallet restored from its phrase when no scheme is
+ * given: the first scheme the protocol version of the network accepts, CHAIN_SCHEMES and NETWORK_VERSION of
+ * streembit-bc-types. A client derives the keys of a wallet it is about to create with it. Throws for a name that
+ * is not one of NETWORKS.
+ */
+export function walletSchemeOf(network: NetworkName): SignatureScheme {
+    if (!isNetworkName(network)) {
+        throw new Error(unknownNetworkText(network));
+    }
+    const accepted = CHAIN_SCHEMES[NETWORK_VERSION[network]];
+    if (!Array.isArray(accepted) || accepted.length === 0) {
+        throw new Error(`The protocol version ${NETWORK_VERSION[network]} of ${network} accepts no signature scheme`);
+    }
+    return accepted[0];
+}
 
 const SALT_LENGTH = 32;
 const IV_LENGTH = 16;
@@ -71,8 +90,9 @@ export interface WalletData extends EncryptedPayload {
 }
 
 export interface WalletFileOptions {
-    network: string;
-    /** the signature scheme of the wallet's keys; DEFAULT_WALLET_SCHEME when left out */
+    /** the network the wallet belongs to; its protocol version decides which schemes the wallet may have */
+    network: NetworkName;
+    /** the signature scheme of the wallet's keys; walletSchemeOf(network) when left out. One the protocol version of the network accepts */
     scheme?: SignatureScheme;
     kdfParams?: ScryptParams;
     metadata?: WalletMetadata;
@@ -194,17 +214,33 @@ function requireWalletScheme(scheme: unknown): asserts scheme is SignatureScheme
     }
 }
 
+/** Throws unless the protocol version of the network accepts the scheme: NETWORK_VERSION and CHAIN_SCHEMES of streembit-bc-types */
+function requireAcceptedScheme(scheme: SignatureScheme, network: unknown): void {
+    if (!isNetworkName(network)) {
+        throw new Error(unknownNetworkText(network));
+    }
+    const version = NETWORK_VERSION[network];
+    if (!isSchemeAccepted(scheme, version)) {
+        throw new Error(`The signature scheme "${scheme}" of the wallet is not accepted on ${network}, protocol version ${version}`);
+    }
+}
+
 /**
  * Build a wallet.json document from a mnemonic, for a new wallet and for one restored from its phrase; the phrase
  * is validated and stored in its canonical form. The file records the scheme of the wallet's keys: options.scheme,
- * or DEFAULT_WALLET_SCHEME when none is given.
+ * or walletSchemeOf(options.network) when none is given. The scheme has to be one the protocol version of options.network
+ * accepts; a file is not created with any other, nor for a network that is not one of NETWORKS.
  */
 export async function createWalletFile(mnemonic: string, password: string, options: WalletFileOptions): Promise<WalletData> {
     if (!validateMnemonic(mnemonic)) {
         throw new Error('Invalid mnemonic phrase');
     }
-    const scheme: unknown = options.scheme ?? DEFAULT_WALLET_SCHEME;
+    if (!options || !isNetworkName(options.network)) {
+        throw new Error(unknownNetworkText(options?.network));
+    }
+    const scheme: unknown = options.scheme ?? walletSchemeOf(options.network);
     requireWalletScheme(scheme);
+    requireAcceptedScheme(scheme, options.network);
     const validation = validatePassword(password);
     if (!validation.isValid) {
         throw new Error(validation.error);

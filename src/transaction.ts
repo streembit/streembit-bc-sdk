@@ -1,9 +1,11 @@
 /**
  * Transaction building, signing, signing preimage, txid and attestation preimage.
  *
- * Chain state is passed in: the caller supplies chainId, version and the sender's next sequence, which a
- * wallet obtains from the Accountable Node API (./api). Contract calls also need the contract's codeHash,
- * sandboxHash and location from the API (the node reads them from acct/<cid>/meta).
+ * Account state is passed in: the caller supplies the sender's next sequence, which a wallet obtains from the API
+ * (./api). Contract calls also need the contract's codeHash, sandboxHash and location from the API (the node
+ * reads them from acct/<cid>/meta). The chain id and the protocol version are not passed in: a transaction is
+ * built with the chain id and the version of the network the program registered once with configureNetwork, and
+ * is not built while none is registered.
  *
  * Signing preimage (serializeForSigning): the deterministic JSON of the transaction without signature and
  * fee, as hex. The fee amount and asset stay on the transaction; the fee recipient is the attester the block
@@ -17,7 +19,10 @@
  * envelopes are in ascending order of their scheme name, then of their publickey entries one by one, compared as
  * the written text. The functions here write that order, whatever the order of the signers or of the collected
  * signatures, and validateTransactionSignatures rejects an envelope with another field and envelopes in another
- * order. Which schemes a block accepts is the node's rule, not the SDK's.
+ * order.
+ * Which schemes sign and verify a transaction is the rule of the protocol version it carries: tx.version, which
+ * the builder wrote, and the schemes CHAIN_SCHEMES of streembit-bc-types lists for that version. getTxSignatures and signTransaction refuse to sign
+ * with any other scheme, and validateTransactionSignatures rejects an envelope of any other scheme.
  * A signer is a key pair (TxSignParam): the public key with its keysecret.
  *
  * Multisig: getTxSignatures produces the detached signatures of several signers over the same preimage,
@@ -35,12 +40,11 @@ import type { Transaction, TransferTransaction, ContractCallTransaction, Bootstr
 import { encodeDeterministicJSON, bytesToHex, concat, utf8ToBytes, hexToBytes, randomBytes } from './encoding';
 import { blake2b256, createSalt } from './hashing';
 import { publicKeyOwnsAddress } from './address';
-import { sign, verify, isSchemeImplemented } from './signing';
+import { isSchemeImplemented } from './signing';
+import { signForVersion, verifyForVersion, isSchemeAccepted, notAcceptedText, statedVersion, statedChainId } from './versioned';
 
 
 export interface TransferParams {
-    chainId: number;
-    version: number;
     /** 'S' address */
     from: string;
     /** 'S' or 'C' address */
@@ -58,8 +62,6 @@ export interface TransferParams {
 }
 
 export interface ContractCallParams {
-    chainId: number;
-    version: number;
     /** 'S' address */
     from: string;
     /** contract 'C' address (also the cid) */
@@ -175,8 +177,8 @@ export function buildTransferTx(p: TransferParams): TransferTransaction {
         throw new Error('Amount must be a positive number in string format');
     }
     return {
-        version: p.version,
-        chainId: p.chainId,
+        version: statedVersion(),
+        chainId: statedChainId(),
         type: TxType.TRANSFER,
         from: p.from,
         to: p.to,
@@ -222,8 +224,8 @@ export function buildContractCallTx(p: ContractCallParams): ContractCallTransact
         throw new Error(`Invalid or missing sandboxHash for contract at address: ${p.to}`);
     }
     return {
-        version: p.version,
-        chainId: p.chainId,
+        version: statedVersion(),
+        chainId: statedChainId(),
         type: TxType.CONTRACT_CALL,
         from: p.from,
         to: p.to,
@@ -267,12 +269,12 @@ function compareEnvelopes(a: TransactionSignature, b: TransactionSignature): num
     return a.publickey.length - b.publickey.length;
 }
 
-/** Detached signatures of the signers over the transaction's signing preimage, in the order of the envelopes of a transaction, not of the signers given. */
+/** Detached signatures of the signers over the transaction's signing preimage, in the order of the envelopes of a transaction, not of the signers given. Throws for a signer whose scheme the protocol version of the transaction does not accept. */
 export async function getTxSignatures(tx: Transaction, signers: TxSignParam[]): Promise<TransactionSignature[]> {
     const dataHex = serializeForSigning(tx);
     const signatures: TransactionSignature[] = [];
     for (const signer of signers) {
-        signatures.push(await sign(dataHex, signer));
+        signatures.push(await signForVersion(dataHex, signer, tx.version));
     }
     return signatures.sort(compareEnvelopes);
 }
@@ -368,7 +370,8 @@ export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapC
  * publickey, scheme, signature and signaturesource, unique signers, the envelopes in ascending order of scheme and public
  * key, and every envelope verifies over the preimage with its scheme. An envelope that is not resolved, its key a
  * location or its signature a hash, is not valid here: the caller resolves it first. An envelope of a scheme that
- * is not implemented is not valid, with a text that says so.
+ * is not implemented is not valid, with a text that says so, and so is an envelope of a scheme that the protocol
+ * version of the transaction (tx.version) does not accept, CHAIN_SCHEMES of streembit-bc-types.
  */
 export function validateTransactionSignatures(tx: Transaction): SignatureValidationResult {
     if (!tx.signature || !Array.isArray(tx.signature)) {
@@ -402,6 +405,9 @@ export function validateTransactionSignatures(tx: Transaction): SignatureValidat
         if (!isSchemeImplemented(sig.scheme)) {
             return { valid: false, error: `Signature ${i}: The signature scheme "${sig.scheme}" is not implemented` };
         }
+        if (!isSchemeAccepted(sig.scheme, tx.version)) {
+            return { valid: false, error: `Signature ${i}: ${notAcceptedText(sig.scheme, tx.version)}` };
+        }
         // Two envelopes are from the same signer when their scheme and their publickey lists are equal
         const signerKey = JSON.stringify([sig.scheme, sig.publickey]);
         if (seenPublicKeys.has(signerKey)) {
@@ -417,7 +423,7 @@ export function validateTransactionSignatures(tx: Transaction): SignatureValidat
     const dataHex = serializeForSigning(tx);
     for (let i = 0; i < tx.signature.length; i++) {
         const sig = tx.signature[i];
-        if (!verify(dataHex, sig)) {
+        if (!verifyForVersion(dataHex, sig, tx.version)) {
             return { valid: false, error: `Signature ${i}: Invalid signature for publickey ${sig.publickey[0]}` };
         }
     }
