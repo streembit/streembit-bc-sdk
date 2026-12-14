@@ -127,7 +127,13 @@ const account = await addWalletAccount(seed, file.scheme, next.metadata);    // 
   address. An address is used when its balance is above 0 or its sequence is above 0. The accounts are scanned in
   their order, 0, 1, 2 and so on, until one has no used address; an account is scanned from address index 0 until
   `ADDRESS_GAP_LIMIT` (20) addresses in a row are unused beyond its highest used index and beyond the highest index
-  the metadata tracks for it. It answers the used addresses, each with its account index, address index, balance
+  the metadata tracks for it. It asks the mirror with the list read, `fetchAccounts`, so a discovery is one request
+  in the normal case: an empty wallet, and a wallet opened from its file with nothing new on the chain, while it
+  has up to `MAX_ACCOUNTS_QUERY` (100) addresses in play. That request carries every opened account to its last
+  tracked index plus the gap limit and the first addresses of the next account, and its remaining room reads
+  further ahead. A further request is made only when the answer shows a used address or a used account beyond what
+  the request held (a wallet restored from its phrase with several used accounts), or for a wallet with more
+  addresses in play than one request takes. How much is read never changes the answer. It answers the used addresses, each with its account index, address index, balance
   and sequence and without a secret, and the metadata with the tracked range of each account extended to its
   highest used address. The metadata given is not changed; the wallet stores the one returned.
 - **The key pair of an address.** `findWalletAccount(seed, scheme, metadata, address)` gives the key pair of an
@@ -161,7 +167,7 @@ The API client calls two addresses, and both are required:
 
 | Address | Set by | Calls |
 |---|---|---|
-| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()`; the address discovery of a wallet, `discoverAddresses(seed, scheme, metadata)`, and its next account and next address, `addWalletAccount` and `nextWalletAddress`, which read with `fetchAccount` |
+| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchAccounts(addresses)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()`; the address discovery of a wallet, `discoverAddresses(seed, scheme, metadata)`, and its next account and next address, `addWalletAccount` and `nextWalletAddress`, which read with `fetchAccounts` |
 | node | `configureApi(url)`, read back with `apiBaseUrl()` | the submission of a signed transaction: `submitTransaction`, `submitWithSequenceRetry`; the faucet of a test network: `requestFaucet`; the multisig requests: `createMultisigRequest`, `fetchMultisigRequests`, `fetchMultisigRequest`, `sendMultisigSignature`, `submitMultisigRequest` |
 
 The read address is a read mirror; the node address is the Accountable Node. No read of the chain is sent to
@@ -169,6 +175,15 @@ the node, and there is no fallback: a read while no read address is configured (
 with the error "The read API address is required". An error the client raises itself (no answer, an answer that
 is not JSON or lacks a field) names the address it called, "The node API at <url>" or "The read API at <url>";
 an error answer keeps the server's own message.
+
+`fetchAccounts(addresses)` reads the balance and the sequence of a list of addresses with the list read of the
+mirror, `POST /api/v1/accounts/query`: one entry per address asked, in the order asked, a repeated address
+included, and balance 0 and sequence 0 for an address the chain has not seen. One request takes up to
+`MAX_ACCOUNTS_QUERY` (100) addresses, the mirror's own maximum; a longer list is split into requests of that
+size, and an empty list is answered without a request. A client that sums the balances of a wallet uses it in
+place of one `fetchAccount` per address. `nextWalletAddress` makes no request while the account has handed out
+fewer than 20 addresses and one request otherwise; `addWalletAccount` makes one request per 100 addresses the
+latest account has handed out. The mirror must have the list read: there is no fallback to one read per address.
 
 `fetchTransaction(txid)` reads one transaction with the height of its block. It answers `null` while the mirror
 does not have the transaction.

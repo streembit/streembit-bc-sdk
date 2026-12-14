@@ -571,12 +571,18 @@ describe('Address discovery from the read mirror', () => {
     let mirrorUrl = '';
     /** What the mirror reports for an address; any other address is unused: balance 0, sequence 0 */
     const used = new Map<string, { balance: string; sequence: number }>();
-    /** The addresses the mirror was asked for, in the order of the reads */
+    /** The addresses the mirror was asked for, in the order asked, over all requests */
     const asked: string[] = [];
+    /** The list of addresses of each request the mirror received */
+    const requests: string[][] = [];
     const nodeHits: string[] = [];
+    /** When set, what the mirror answers a list read with, in place of the accounts */
+    let answer: ((list: string[]) => unknown) | null = null;
 
-    /** The addresses of an account from index 0 to the last index, as discovery reads them */
-    const range = (accountIndex: number, last: number, scheme: SignatureScheme = SCHEME_ED25519): string[] => Array.from({ length: last + 1 }, (_, i) => addressAt(accountIndex, i, scheme));
+    /** The addresses of an account from index 0 to the last index */
+    const range = (accountIndex: number, last: number, scheme: SignatureScheme = SCHEME_ED25519): string[] => span(accountIndex, 0, last, scheme);
+    /** The addresses of an account from one index to another */
+    const span = (accountIndex: number, from: number, to: number, scheme: SignatureScheme = SCHEME_ED25519): string[] => Array.from({ length: to - from + 1 }, (_, i) => addressAt(accountIndex, from + i, scheme));
 
     async function listen(server: Server): Promise<string> {
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -590,15 +596,33 @@ describe('Address discovery from the read mirror', () => {
         used.clear();
         for (const [address, info] of entries) used.set(address, info);
         asked.length = 0;
+        requests.length = 0;
         nodeHits.length = 0;
     }
 
     before(async () => {
+        // The list read of the mirror, and nothing else: a one-address read would be a 404 here
         mirror = createServer((req, res) => {
-            const address = decodeURIComponent((req.url || '').replace('/api/v1/accounts/', ''));
-            asked.push(address);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ address, ...(used.get(address) ?? { balance: '0', sequence: 0 }) }));
+            let data = '';
+            req.on('data', chunk => { data += chunk; });
+            req.on('end', () => {
+                res.setHeader('Content-Type', 'application/json');
+                if (req.method !== 'POST' || req.url !== '/api/v1/accounts/query') {
+                    res.writeHead(404);
+                    res.end(JSON.stringify({ error: 'ERR_NOT_FOUND', message: `no route ${req.method} ${req.url}` }));
+                    return;
+                }
+                const list = (JSON.parse(data) as { addresses: string[] }).addresses;
+                requests.push(list);
+                asked.push(...list);
+                if (list.length > api.MAX_ACCOUNTS_QUERY) {
+                    res.writeHead(400);
+                    res.end(JSON.stringify({ error: 'ERR_INVALID_JSON', message: `Too many addresses: ${list.length}, at most 100 in one request`, details: { field: 'addresses', max: 100 } }));
+                    return;
+                }
+                res.writeHead(200);
+                res.end(JSON.stringify(answer ? answer(list) : { accounts: list.map(address => ({ address, ...(used.get(address) ?? { balance: '0', sequence: 0 }) })), height: 7 }));
+            });
         });
         node = createServer((req, res) => {
             nodeHits.push(`${req.method} ${req.url}`);
@@ -615,16 +639,17 @@ describe('Address discovery from the read mirror', () => {
         await new Promise<void>(resolve => node.close(() => resolve()));
     });
 
-    it('a wallet with no used address: the gap limit of addresses of account 0 is read and nothing is found', async () => {
+    it('a wallet with no used address: one request, which fills its room with accounts 0 and 1, and nothing is found', async () => {
         arrange([]);
         const result = await api.discoverAddresses(seed, SCHEME_ED25519);
         assert.deepEqual(result, { addresses: [], metadata: {} });
         assert.equal(ADDRESS_GAP_LIMIT, 20);
-        assert.deepEqual(asked, range(0, 19));
+        assert.equal(api.MAX_ACCOUNTS_QUERY, 100);
+        assert.deepEqual(requests, [[...range(0, 49), ...range(1, 49)]]);
         assert.deepEqual(nodeHits, []);
     });
 
-    it('scans each account until the gap limit of unused addresses in a row, and the accounts until one has no used address', async () => {
+    it('scans each account until the gap limit of unused addresses in a row, and the accounts until one has no used address: a second request only for the account the first did not hold', async () => {
         arrange([
             [addressAt(0, 0), { balance: '1.5', sequence: 0 }],
             [addressAt(0, 19), { balance: '0', sequence: 4 }],
@@ -640,19 +665,21 @@ describe('Address discovery from the read mirror', () => {
         ]);
         assert.equal((result.addresses[0] as unknown as Record<string, unknown>).keysecret, undefined, 'no secret');
         assert.deepEqual(result.metadata, { lastUsedAddress: { 0: 19, 1: 2 } });
-        // account 0 to index 19 + 20, account 1 to index 2 + 20, account 2 to index 19
-        assert.deepEqual(asked, [...range(0, 39), ...range(1, 22), ...range(2, 19)]);
+        // the first request holds what the rule needs of accounts 0 and 1; account 1 is used, so account 2 is asked about, alone
+        assert.deepEqual(requests, [[...range(0, 49), ...range(1, 49)], range(2, 99)]);
         assert.deepEqual(nodeHits, []);
     });
 
     it('an address at the gap limit after the last used one is not found; one before it is', async () => {
         arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 21), { balance: '1', sequence: 0 }]]);
+        // index 21 is read, in the room of the request, and it is used: the rule still does not count it
         assert.deepEqual((await api.discoverAddresses(seed, SCHEME_ED25519)).addresses.map(a => a.addressIndex), [0]);
-        assert.deepEqual(asked, [...range(0, 20), ...range(1, 19)]);
+        assert.deepEqual(requests, [[...range(0, 49), ...range(1, 49)]]);
         arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 20), { balance: '1', sequence: 0 }]]);
         const result = await api.discoverAddresses(seed, SCHEME_ED25519);
         assert.deepEqual(result.addresses.map(a => a.addressIndex), [0, 20]);
         assert.deepEqual(result.metadata, { lastUsedAddress: { 0: 20 } });
+        assert.equal(requests.length, 1);
     });
 
     it('reads beyond the range the metadata tracks, keeps the rest of the metadata and does not change what it was given', async () => {
@@ -663,20 +690,22 @@ describe('Address discovery from the read mirror', () => {
         const result = await api.discoverAddresses(seed, SCHEME_ED25519, metadata);
         assert.deepEqual(result.addresses.map(a => [a.accountIndex, a.addressIndex]), [[0, 44]]);
         assert.deepEqual(result.metadata, { kind: 'mnemonic', lastUsedAddress: { 0: 44, 1: 1 }, addressLabels: { [addressAt(0, 1)]: 'savings' } });
-        assert.deepEqual(asked, [...range(0, 64), ...range(1, 21)]);
+        // one request for the tracked ranges plus the gap limit, of accounts 0 and 1, and the first addresses of account 2;
+        // the used address at index 44 needs account 0 read to index 64, which the first request did not hold
+        assert.deepEqual(requests, [[...range(0, 49), ...range(1, 25), ...range(2, 23)], span(0, 50, 149)]);
         assert.equal(JSON.stringify(metadata), snapshot);
         // a tracked index above the highest used one stays
         arrange([[addressAt(0, 0), { balance: '2', sequence: 0 }]]);
         const kept = await api.discoverAddresses(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 30 } });
         assert.deepEqual(kept.metadata, { lastUsedAddress: { 0: 30 } });
-        assert.deepEqual(asked, [...range(0, 50), ...range(1, 19)]);
+        assert.deepEqual(requests, [[...range(0, 65), ...range(1, 33)]]);
     });
 
     it('discovers with the scheme of the wallet: the addresses of another scheme are other addresses', async () => {
         arrange([[addressAt(0, 0), { balance: '1', sequence: 0 }], [addressAt(0, 1, SCHEME_SECP256K1), { balance: '3', sequence: 0 }]]);
         const k1 = await api.discoverAddresses(seed, SCHEME_SECP256K1);
         assert.deepEqual(k1.addresses, [{ ...deriveAddressOnly(seed, SCHEME_SECP256K1, 0, 1), accountIndex: 0, addressIndex: 1, balance: '3', sequence: 0 }]);
-        assert.deepEqual(asked, [...range(0, 21, SCHEME_SECP256K1), ...range(1, 19, SCHEME_SECP256K1)]);
+        assert.deepEqual(requests, [[...range(0, 49, SCHEME_SECP256K1), ...range(1, 49, SCHEME_SECP256K1)]]);
         const ed = await api.discoverAddresses(seed, SCHEME_ED25519);
         assert.deepEqual(ed.addresses.map(a => a.address), [addressAt(0, 0)]);
     });
@@ -689,11 +718,56 @@ describe('Address discovery from the read mirror', () => {
         assert.deepEqual(nodeHits, []);
     });
 
+    describe('The list read of accounts', () => {
+        it('answers one entry per address asked, in the order asked, a repeated and an unknown address included', async () => {
+            arrange([[addressAt(0, 1), { balance: '2.5', sequence: 4 }]]);
+            const list = [addressAt(0, 3), addressAt(0, 1), addressAt(0, 3)];
+            assert.deepEqual(await api.fetchAccounts(list), [
+                { address: addressAt(0, 3), balance: '0', sequence: 0 },
+                { address: addressAt(0, 1), balance: '2.5', sequence: 4 },
+                { address: addressAt(0, 3), balance: '0', sequence: 0 }
+            ]);
+            assert.deepEqual(requests, [list]);
+            assert.deepEqual(nodeHits, []);
+        });
+
+        it('splits a list above the maximum into requests of the maximum, and makes no request for an empty list', async () => {
+            arrange([[addressAt(0, 249), { balance: '1', sequence: 0 }]]);
+            const list = range(0, 249);
+            const infos = await api.fetchAccounts(list);
+            assert.deepEqual(infos.map(info => info.address), list);
+            assert.deepEqual(infos[249], { address: addressAt(0, 249), balance: '1', sequence: 0 });
+            assert.deepEqual(requests.map(r => r.length), [100, 100, 50]);
+            assert.deepEqual(requests.flat(), list);
+            arrange([]);
+            assert.deepEqual(await api.fetchAccounts([]), []);
+            assert.deepEqual(requests, []);
+        });
+
+        it('reports an answer that is not the list asked, and passes on a refusal of the mirror', async () => {
+            const list = range(0, 2);
+            const fails = async (body: (asked: string[]) => unknown, text: RegExp): Promise<void> => {
+                arrange([]);
+                answer = body;
+                try {
+                    await assert.rejects(api.fetchAccounts(list), (err: unknown) => err instanceof api.ApiError && text.test(err.message));
+                } finally {
+                    answer = null;
+                }
+            };
+            const entry = (address: string): unknown => ({ address, balance: '0', sequence: 0 });
+            await fails(() => ({ height: 7 }), /no "accounts" list/);
+            await fails(asked => ({ accounts: asked.slice(1).map(entry) }), /2 accounts for 3 addresses/);
+            await fails(asked => ({ accounts: [...asked].reverse().map(entry) }), /was asked/);
+            await fails(asked => ({ accounts: asked.map(address => ({ address, sequence: 0 })) }), /no "balance" field/);
+            await fails(asked => ({ accounts: asked.map(address => ({ address, balance: '0', sequence: '0' })) }), /no numeric "sequence" field/);
+            await fails(() => ({ accounts: [1, 2, 3] }), /not an object/);
+        });
+    });
+
     describe('Accounts and addresses of a wallet, made in sequence', () => {
         const refused = (reason: api.WalletRuleReason, accountIndex: number) => (err: unknown): boolean =>
             err instanceof api.WalletRuleError && err.reason === reason && err.accountIndex === accountIndex;
-        /** The addresses of an account from one index down to another, as the gap rule reads them */
-        const down = (accountIndex: number, from: number, to: number): string[] => Array.from({ length: from - to + 1 }, (_, i) => addressAt(accountIndex, from - i));
         const paid = { balance: '1', sequence: 0 };
 
         it('hands out the next address of account 0, index 1 first, with no secret and without a read while the gap limit cannot be reached', async () => {
@@ -713,26 +787,23 @@ describe('Address discovery from the read mirror', () => {
         it('refuses a new address while the gap limit of unused addresses lies after the last used one', async () => {
             arrange([]);
             await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 19 } }, 0), refused('address-gap', 0));
-            assert.deepEqual(asked, down(0, 19, 0));
+            assert.deepEqual(requests, [span(0, 0, 19)]);
             // the used address is 20 addresses back: 20 unused ones lie after it
             arrange([[addressAt(0, 5), paid]]);
             await assert.rejects(api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0), refused('address-gap', 0));
-            assert.deepEqual(asked, down(0, 25, 6));
+            assert.deepEqual(requests, [span(0, 6, 25)]);
         });
 
         it('hands out a new address when a used address lies inside the gap limit, by balance or by sequence', async () => {
             arrange([[addressAt(0, 0), paid]]);
             const atLimit = await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 19 } }, 0);
             assert.equal(atLimit.address.addressIndex, 20);
-            assert.deepEqual(asked, down(0, 19, 0));
+            assert.deepEqual(requests, [span(0, 0, 19)]);
             arrange([[addressAt(0, 6), { balance: '0', sequence: 2 }]]);
             const further = await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0);
             assert.deepEqual(further.metadata, { lastUsedAddress: { 0: 26 } });
-            assert.deepEqual(asked, down(0, 25, 6));
-            // the newest address is used: one read is enough
-            arrange([[addressAt(0, 25), paid]]);
-            await api.nextWalletAddress(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 25 } }, 0);
-            assert.deepEqual(asked, [addressAt(0, 25)]);
+            // never more than one request, of the last 20 addresses handed out
+            assert.deepEqual(requests, [span(0, 6, 25)]);
         });
 
         it('refuses an address of an account that is not opened, without a read', async () => {
@@ -751,10 +822,12 @@ describe('Address discovery from the read mirror', () => {
             arrange([[addressAt(0, 2), paid]]);
             const one = await api.addWalletAccount(seed, SCHEME_ED25519, { lastUsedAddress: { 0: 3 } });
             assert.deepEqual(one, { address: { ...deriveAddressOnly(seed, SCHEME_ED25519, 1, 0), accountIndex: 1, addressIndex: 0 }, metadata: { lastUsedAddress: { 0: 3, 1: 0 } } });
-            assert.deepEqual(asked, range(0, 2));
+            // one request with every address the latest account has handed out
+            assert.deepEqual(requests, [range(0, 3)]);
 
             // account 1 is the latest now and is empty: no account 2, but account 1 hands out addresses
             asked.length = 0;
+            requests.length = 0;
             await assert.rejects(api.addWalletAccount(seed, SCHEME_ED25519, one.metadata), refused('account-not-used', 1));
             assert.deepEqual(asked, [addressAt(1, 0)]);
             const next = await api.nextWalletAddress(seed, SCHEME_ED25519, one.metadata, 1);
@@ -765,7 +838,7 @@ describe('Address discovery from the read mirror', () => {
             const two = await api.addWalletAccount(seed, SCHEME_ED25519, next.metadata);
             assert.deepEqual(two.metadata, { lastUsedAddress: { 0: 3, 1: 1, 2: 0 } });
             assert.equal(two.address.address, addressAt(2, 0));
-            assert.deepEqual(asked, range(1, 1));
+            assert.deepEqual(requests, [range(1, 1)]);
             assert.deepEqual(nodeHits, []);
         });
 
@@ -779,6 +852,28 @@ describe('Address discovery from the read mirror', () => {
             const found = await api.discoverAddresses(seed, SCHEME_ED25519);
             assert.deepEqual(found.addresses.map(a => [a.accountIndex, a.addressIndex]), [[0, 0], [1, 5]]);
             assert.deepEqual(found.metadata, { lastUsedAddress: { 0: 0, 1: 5 } });
+            assert.equal(requests.length, 2, 'accounts 0 and 1 in the first request, account 2 in the second');
+        });
+
+        it('opening a wallet from its file, with nothing new on the chain, is one request', async () => {
+            const metadata: WalletMetadata = { lastUsedAddress: { 0: 7, 1: 12 } };
+            const chain: Array<[string, { balance: string; sequence: number }]> = [[addressAt(0, 7), paid], [addressAt(1, 3), paid], [addressAt(1, 12), { balance: '0', sequence: 9 }]];
+            arrange(chain);
+            const found = await api.discoverAddresses(seed, SCHEME_ED25519, metadata);
+            assert.deepEqual(found.addresses.map(a => [a.accountIndex, a.addressIndex]), [[0, 7], [1, 3], [1, 12]]);
+            assert.deepEqual(found.metadata, metadata);
+            // accounts 0 and 1 to their tracked index plus the gap limit and the first addresses of account 2: 81 addresses, the room filled
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].length, api.MAX_ACCOUNTS_QUERY);
+
+            // a wallet with more addresses in play than a request takes: requests of the maximum, and nothing read ahead
+            const larger: WalletMetadata = { lastUsedAddress: { 0: 7, 1: 12, 2: 0 } };
+            arrange(chain);
+            const same = await api.discoverAddresses(seed, SCHEME_ED25519, larger);
+            assert.deepEqual(same.addresses, found.addresses);
+            assert.deepEqual(same.metadata, larger);
+            assert.deepEqual(requests.map(r => r.length), [100, 2]);
+            assert.deepEqual(requests.flat(), [...range(0, 27), ...range(1, 32), ...range(2, 20), ...range(3, 19)]);
         });
 
         it('keeps the rest of the metadata and does not change what it was given', async () => {

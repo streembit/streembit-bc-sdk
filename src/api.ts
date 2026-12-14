@@ -89,9 +89,10 @@
  * sequence (ERR_INVALID_SEQUENCE) and name the one it expects in details.expected: the transaction is then
  * built and signed again with that sequence and submitted once more. submitWithSequenceRetry does both steps.
  *
- * Address discovery: discoverAddresses finds the used addresses of a wallet with the account read, the same way
- * for every client: the accounts in their order until one has no used address, each account until the gap limit
- * of unused addresses in a row.
+ * Address discovery: discoverAddresses finds the used addresses of a wallet, the same way for every client: the
+ * accounts in their order until one has no used address, each account until the gap limit of unused addresses in a
+ * row. It asks with the list read of the mirror, fetchAccounts, up to MAX_ACCOUNTS_QUERY addresses in a request,
+ * so a normal discovery is one request.
  *
  * Accounts and addresses of a wallet: addWalletAccount opens the next account and nextWalletAddress hands out the
  * next address of an opened account. They are the only way to either, and they refuse what discovery could not
@@ -126,6 +127,7 @@ import type { WalletMetadata } from './metadata';
 const ENDPOINTS = {
     status: () => '/api/v1/status',
     account: (address: string) => `/api/v1/accounts/${encodeURIComponent(address)}`,
+    accountsQuery: () => '/api/v1/accounts/query',
     transactions: (address: string, limit: number) => `/api/v1/accounts/${encodeURIComponent(address)}/transactions?limit=${limit}`,
     transaction: (txid: string) => `/api/v1/transactions/${encodeURIComponent(txid)}`,
     transactionsQuery: () => '/api/v1/transactions/query',
@@ -473,6 +475,37 @@ export function fetchAccount(address: string): Promise<AccountInfo> {
     });
 }
 
+/** The most addresses one list read of the mirror takes: the mirror's constant of the same name, the same on every mirror. fetchAccounts splits a longer list by it. */
+export const MAX_ACCOUNTS_QUERY = 100;
+
+/**
+ * Balance and current sequence of a list of addresses, in the order asked and one entry per address asked, a
+ * repeated address included; an unknown address is answered as balance 0, sequence 0. From the read address, with
+ * the list read of the mirror: one request for up to MAX_ACCOUNTS_QUERY addresses, a longer list in several, one
+ * after another. An empty list is answered empty without a request. The one-address read is fetchAccount.
+ */
+export async function fetchAccounts(addresses: string[]): Promise<AccountInfo[]> {
+    const result: AccountInfo[] = [];
+    for (let start = 0; start < addresses.length; start += MAX_ACCOUNTS_QUERY) {
+        const asked = addresses.slice(start, start + MAX_ACCOUNTS_QUERY);
+        result.push(...await request('read', ENDPOINTS.accountsQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addresses: asked }) }, body => {
+            if (!isRecord(body) || !Array.isArray(body.accounts)) throw new ApiError('The accounts response has no "accounts" list');
+            if (body.accounts.length !== asked.length) throw new ApiError(`The accounts response holds ${body.accounts.length} accounts for ${asked.length} addresses`);
+            return body.accounts.map((item, i) => {
+                if (!isRecord(item)) throw new ApiError('The accounts response holds an account that is not an object');
+                if (item.address !== asked[i]) throw new ApiError(`The accounts response holds the address "${String(item.address)}" where ${asked[i]} was asked`);
+                return { address: asked[i], balance: expectString(item, 'balance', 'accounts'), sequence: expectNumber(item, 'sequence', 'accounts') };
+            });
+        }));
+    }
+    return result;
+}
+
+/** An address is used when its balance is above 0 or its sequence is above 0. */
+function isUsed(info: { balance: string; sequence: number }): boolean {
+    return new Dec(info.balance).gt(0) || info.sequence > 0;
+}
+
 /** A used address of a wallet, as discoverAddresses found it: the public key and the address, where it is derived, and what the read address reported */
 export interface DiscoveredAddress extends DerivedAddress {
     accountIndex: number;
@@ -498,26 +531,84 @@ export interface DiscoveryResult {
  * An address is used when its balance is above 0 or its sequence is above 0. Accounts are scanned in their order,
  * 0, 1, 2 and so on, and the scan ends at the first account that has no used address. An account is scanned from
  * address index 0 until ADDRESS_GAP_LIMIT addresses in a row are unused beyond its highest used index and beyond
- * the highest index the metadata tracks for it. The reads are made one after another.
+ * the highest index the metadata tracks for it. That rule decides the answer; how much is read does not.
+ *
+ * The mirror is asked with the list read (fetchAccounts), and a normal discovery is one request: it carries every
+ * opened account up to its last tracked index plus the gap limit and the first addresses of the account after the
+ * latest, and the room left in the request reads further ahead in those accounts. A further request is made only
+ * when an answer shows a used address so far out, or a used account so far on, that the rule needs addresses the
+ * request did not hold: a wallet restored from its phrase with several used accounts, or one with more addresses
+ * than a request takes.
  * @param seed The wallet's seed (seedFromMnemonic)
  * @param scheme The scheme of the wallet's keys, the scheme field of its wallet file
  * @param metadata The metadata of the wallet file, when the wallet has one; it is not changed
  * @returns The used addresses, and the metadata to store: a used address is tracked from then on
  */
 export async function discoverAddresses(seed: Uint8Array, scheme: SignatureScheme, metadata?: WalletMetadata): Promise<DiscoveryResult> {
+    /** What was read of each account so far: the addresses from index 0 on, without a hole */
+    const read: Array<Array<DerivedAddress & AccountInfo>> = [];
+    const opened = trackedAccounts(metadata);
+    const latestOpened = opened[opened.length - 1];
+
+    /** The scan of an account over what was read of it: its highest used index by the rule, and the last index the rule needs read */
+    const scan = (accountIndex: number): { highestUsed: number; needed: number } => {
+        const tracked = lastUsedIndex(metadata, accountIndex);
+        const entries = read[accountIndex] || [];
+        let highestUsed = -1;
+        for (let addressIndex = 0; addressIndex < entries.length && addressIndex <= Math.max(highestUsed, tracked) + ADDRESS_GAP_LIMIT; addressIndex++) {
+            if (isUsed(entries[addressIndex])) {
+                highestUsed = addressIndex;
+            }
+        }
+        return { highestUsed, needed: Math.max(highestUsed, tracked) + ADDRESS_GAP_LIMIT };
+    };
+
+    for (;;) {
+        // The addresses the rule needs and that are not read yet, account by account: the opened accounts and the one
+        // after the latest in any case, a further account once the one before it has a used address
+        const wanted: Array<{ accountIndex: number; addressIndex: number }> = [];
+        const ahead: Array<{ accountIndex: number; next: number }> = [];
+        for (let accountIndex = 0; ; accountIndex++) {
+            const { highestUsed, needed } = scan(accountIndex);
+            const from = (read[accountIndex] || []).length;
+            for (let addressIndex = from; addressIndex <= needed; addressIndex++) {
+                wanted.push({ accountIndex, addressIndex });
+            }
+            const complete = from > needed;
+            if (!complete) {
+                ahead.push({ accountIndex, next: needed + 1 });
+            }
+            if ((complete && highestUsed < 0) || (highestUsed < 0 && accountIndex > latestOpened)) {
+                break;
+            }
+        }
+        if (wanted.length === 0) {
+            break;
+        }
+        // The room left in a single request reads further ahead, in turn over the accounts that are asked about
+        const room = Math.max(0, MAX_ACCOUNTS_QUERY - wanted.length);
+        for (let i = 0; i < room; i++) {
+            const account = ahead[i % ahead.length];
+            wanted.push({ accountIndex: account.accountIndex, addressIndex: account.next++ });
+        }
+        wanted.sort((a, b) => a.accountIndex - b.accountIndex || a.addressIndex - b.addressIndex);
+        const derived = wanted.map(({ accountIndex, addressIndex }) => deriveAddressOnly(seed, scheme, accountIndex, addressIndex));
+        const infos = await fetchAccounts(derived.map(entry => entry.address));
+        wanted.forEach(({ accountIndex }, i) => {
+            (read[accountIndex] ||= []).push({ ...derived[i], balance: infos[i].balance, sequence: infos[i].sequence });
+        });
+    }
+
     const addresses: DiscoveredAddress[] = [];
     const lastUsedAddress: { [accountIndex: number]: number } = { ...(metadata?.lastUsedAddress || {}) };
     for (let accountIndex = 0; ; accountIndex++) {
         const tracked = lastUsedIndex(metadata, accountIndex);
-        let highestUsed = -1;
-        for (let addressIndex = 0; addressIndex <= Math.max(highestUsed, tracked) + ADDRESS_GAP_LIMIT; addressIndex++) {
-            const derived = deriveAddressOnly(seed, scheme, accountIndex, addressIndex);
-            const info = await fetchAccount(derived.address);
-            if (new Dec(info.balance).gt(0) || info.sequence > 0) {
-                addresses.push({ ...derived, accountIndex, addressIndex, balance: info.balance, sequence: info.sequence });
-                highestUsed = addressIndex;
+        const { highestUsed, needed } = scan(accountIndex);
+        (read[accountIndex] || []).slice(0, needed + 1).forEach((entry, addressIndex) => {
+            if (isUsed(entry) && addressIndex <= highestUsed) {
+                addresses.push({ keysource: entry.keysource, publickey: entry.publickey, scheme: entry.scheme, address: entry.address, accountIndex, addressIndex, balance: entry.balance, sequence: entry.sequence });
             }
-        }
+        });
         if (highestUsed < 0) {
             break;
         }
@@ -559,10 +650,13 @@ export interface NewWalletAddress {
     metadata: WalletMetadata;
 }
 
-/** Whether the read address reports the address as used: its balance is above 0 or its sequence is above 0. */
-async function isUsedAddress(address: string): Promise<boolean> {
-    const info = await fetchAccount(address);
-    return new Dec(info.balance).gt(0) || info.sequence > 0;
+/** Whether the mirror reports one of the addresses of an account, from one index to another, as used; one list read. */
+async function anyUsed(seed: Uint8Array, scheme: SignatureScheme, accountIndex: number, from: number, to: number): Promise<boolean> {
+    const addresses: string[] = [];
+    for (let addressIndex = from; addressIndex <= to; addressIndex++) {
+        addresses.push(deriveAddressOnly(seed, scheme, accountIndex, addressIndex).address);
+    }
+    return (await fetchAccounts(addresses)).some(isUsed);
 }
 
 /** The highest address index handed out for an opened account; index 0 of an account is handed out when the account is opened. */
@@ -590,11 +684,7 @@ function handOut(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMeta
 export async function addWalletAccount(seed: Uint8Array, scheme: SignatureScheme, metadata: WalletMetadata | undefined): Promise<NewWalletAddress> {
     const opened = trackedAccounts(metadata);
     const latest = opened[opened.length - 1];
-    let used = false;
-    for (let addressIndex = 0; addressIndex <= lastHandedOut(metadata, latest) && !used; addressIndex++) {
-        used = await isUsedAddress(deriveAddressOnly(seed, scheme, latest, addressIndex).address);
-    }
-    if (!used) {
+    if (!await anyUsed(seed, scheme, latest, 0, lastHandedOut(metadata, latest))) {
         throw new WalletRuleError(`Account ${latest} has no used address yet: a new account can be added after it has received a payment`, 'account-not-used', latest);
     }
     return handOut(seed, scheme, metadata, latest + 1, 0);
@@ -616,12 +706,8 @@ export async function nextWalletAddress(seed: Uint8Array, scheme: SignatureSchem
         throw new WalletRuleError(`Account ${accountIndex} is not an opened account of the wallet`, 'account-not-opened', accountIndex);
     }
     const last = lastHandedOut(metadata, accountIndex);
-    // the last ADDRESS_GAP_LIMIT addresses handed out, the newest first: one used address among them leaves room
-    let room = last < ADDRESS_GAP_LIMIT - 1;
-    for (let addressIndex = last; addressIndex > last - ADDRESS_GAP_LIMIT && addressIndex >= 0 && !room; addressIndex--) {
-        room = await isUsedAddress(deriveAddressOnly(seed, scheme, accountIndex, addressIndex).address);
-    }
-    if (!room) {
+    // fewer than ADDRESS_GAP_LIMIT addresses handed out leave room without a read; otherwise one used address among the last ADDRESS_GAP_LIMIT does
+    if (last >= ADDRESS_GAP_LIMIT - 1 && !await anyUsed(seed, scheme, accountIndex, last - ADDRESS_GAP_LIMIT + 1, last)) {
         throw new WalletRuleError(`Account ${accountIndex} has ${ADDRESS_GAP_LIMIT} unused addresses after its last used one: a new address can be made after one of them has received a payment`, 'address-gap', accountIndex);
     }
     return handOut(seed, scheme, metadata, accountIndex, last + 1);
