@@ -46,7 +46,7 @@ import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streemb
 import { ed25519 as nobleEd25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION } from 'streembit-bc-types';
-import type { TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName } from 'streembit-bc-types';
+import type { Transaction, TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName, DetachedSignatures } from 'streembit-bc-types';
 
 import * as W from '../src';
 import { isSchemeAccepted } from '../src/versioned';
@@ -125,6 +125,8 @@ W.configureNetwork('devnet');
 /** The text of a refusal of a scheme by protocol version 1 */
 const notAccepted = (scheme: string): string => `The signature scheme "${scheme}" is not accepted by protocol version 1`;
 /** A check of an error by its whole text; a scheme name has characters a pattern would read as its own */
+/** The resolved copy of a signed transaction, as a receiver makes it before it validates the signatures */
+const resolved = <T extends Transaction>(submission: { transaction: T; detached: DetachedSignatures }): T => W.resolveTransaction(submission.transaction, submission.detached);
 const says = (text: string) => (err: unknown): boolean => err instanceof Error && err.message === text;
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 const blake2b256 = (data: Uint8Array): Buffer => Buffer.from(blake.blake2b(data, undefined, 32));
@@ -747,18 +749,27 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.equal(v.tx.from, sender.address);
             assert.equal(v.tx.to, hybrid.accounts[1].address);
             const tx = W.buildTransferTx({ from: v.tx.from, to: v.tx.to, amount: v.tx.amount, asset: v.tx.asset, sequence: v.tx.sequence, timestamp: v.tx.timestamp, salt: v.tx.salt });
-            await W.signTransaction(tx, [sender.key]);
+            const submission = await W.signTransaction(tx, [sender.key]);
+            assert.equal(submission.transaction, tx, 'the submission holds the signed transaction');
+            const full = W.resolveTransaction(tx, submission.detached);
             assert.equal(W.serializeForSigning(tx), v.preimageHex);
             assert.deepEqual({ ...tx, signature: undefined }, { ...v.tx, signature: undefined });
             assert.equal(tx.signature.length, 1);
-            assert.deepEqual(tx.signature[0].publickey, v.tx.signature[0].publickey);
+            // the transaction carries the compact envelope: the signer's address and the signature hash
+            assert.deepEqual(tx.signature[0], { keysource: 'location', publickey: [sender.address], scheme: SCHEME_ED25519_MLDSA65, signature: [W.signatureHash(full.signature[0].signature)], signaturesource: 'hash' });
+            assert.deepEqual(submission.detached.publicKeys, { [sender.address]: { keysource: 'key', publickey: sender.key.publickey, scheme: SCHEME_ED25519_MLDSA65 } });
+            assert.deepEqual(submission.detached.signatures, { [tx.signature[0].signature[0]]: full.signature[0].signature });
+            assert.deepEqual(full.signature[0].publickey, v.tx.signature[0].publickey);
+            assert.deepEqual(Object.keys(full.signature[0]), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
             assert.deepEqual(Object.keys(tx.signature[0]), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
             assert.deepEqual(Object.keys(v.tx.signature[0]), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
             assert.equal(tx.signature[0].scheme, SCHEME_ED25519_MLDSA65);
-            assert.equal(tx.signature[0].signature[0], v.tx.signature[0].signature[0], 'the Ed25519 entry is the same every time');
-            assert.ok(nobleVerifies(v.preimageHex, tx.signature[0]));
-            assert.ok(!W.txToString(tx).includes(sender.key.keysecret), 'the secret is not in the signed transaction');
-            assert.ok(W.validateTransactionSignatures(tx).valid);
+            assert.equal(full.signature[0].signature[0], v.tx.signature[0].signature[0], 'the Ed25519 entry is the same every time');
+            assert.ok(nobleVerifies(v.preimageHex, full.signature[0]));
+            assert.ok(!W.encodeDeterministicJSON(submission, { asString: true }).includes(sender.key.keysecret), 'the secret is not in the submission');
+            assert.ok(W.validateCompactSignatures(tx).valid);
+            assert.ok(W.validateTransactionSignatures(full).valid);
+            assert.ok(W.validateTransactionAddressOwnership(full));
             assert.ok(W.validateTransactionSignatures(v.tx).valid);
             assert.ok(W.validateTransactionAddressOwnership(v.tx));
             assert.equal(W.txToString(tx), W.encodeDeterministicJSON(tx, { asString: true }));
@@ -799,12 +810,19 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             const inOrder = owner.publickey[0] < cosigner.publickey[0] ? [owner, cosigner] : [cosigner, owner];
 
             // two signatures from the vectors, assembled here
-            const assembled = W.combineTxWithSigs(unsigned, [owner, cosigner]);
-            assert.equal(assembled.signature.length, 2);
+            const combined = W.combineTxWithSigs(unsigned, [owner, cosigner]);
+            assert.equal(combined.transaction.signature.length, 2);
+            // the transaction carries the compact envelopes, in ascending order of the signers' addresses, whatever order they were given in
+            const signerAddresses = [owner, cosigner].map(sig => W.createUserAddress(sig)).sort();
+            assert.deepEqual(combined.transaction.signature.map(sig => sig.publickey), signerAddresses.map(address => [address]));
+            assert.deepEqual(Object.keys(combined.detached.publicKeys).sort(), signerAddresses);
+            assert.equal(Object.keys(combined.detached.signatures).length, 2);
+            assert.deepEqual(W.combineTxWithSigs(unsigned, [cosigner, owner]), combined);
+            assert.ok(W.validateCompactSignatures(combined.transaction).valid);
+            // resolved, it carries the collected envelopes, in ascending order of their public keys
+            const assembled = resolved(combined);
             assert.ok(W.validateTransactionSignatures(assembled).valid);
-            // the envelopes are in ascending order of their public keys, whatever order they were given in
             assert.deepEqual(assembled.signature, inOrder);
-            assert.deepEqual(W.combineTxWithSigs(unsigned, [cosigner, owner]).signature, inOrder);
             assert.ok(W.publicKeyOwnsAddress(assembled.from, owner));
             assert.ok(!W.publicKeyOwnsAddress(assembled.from, cosigner));
 
@@ -817,9 +835,9 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.deepEqual(detached.map(sig => sig.publickey), inOrder.map(sig => sig.publickey));
             assert.deepEqual((await W.getTxSignatures(unsigned, [key2, key1])).map(sig => sig.publickey), detached.map(sig => sig.publickey));
             const own = detached.find(sig => W.publicKeyOwnsAddress(unsigned.from, sig))!;
-            const signed = W.combineTxWithSigs(unsigned, detached);
+            const signed = resolved(W.combineTxWithSigs(unsigned, detached));
             assert.ok(W.validateTransactionSignatures(signed).valid);
-            assert.ok(W.validateTransactionSignatures(W.combineTxWithSigs(unsigned, [cosigner, own])).valid, 'mixed vector and SDK signatures');
+            assert.ok(W.validateTransactionSignatures(resolved(W.combineTxWithSigs(unsigned, [cosigner, own]))).valid, 'mixed vector and SDK signatures');
 
             assert.ok(W.validateTransactionAddressOwnership(assembled));
             assert.ok(W.validateTransactionAddressOwnership({ ...assembled, signature: [cosigner, owner] }), 'owner signature in any position');
@@ -842,7 +860,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.throws(() => W.combineTxWithSigs(unsigned, [{ ...detached[0], signaturesource: undefined } as unknown as TransactionSignature]), /signaturesource/);
             // an envelope whose fields come in another order is written in the order the txid needs
             const reordered: TransactionSignature = { signaturesource: detached[0].signaturesource, signature: detached[0].signature, scheme: detached[0].scheme, publickey: detached[0].publickey, keysource: detached[0].keysource };
-            assert.deepEqual(Object.keys(W.combineTxWithSigs(unsigned, [reordered]).signature[0]), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
+            assert.deepEqual(Object.keys(W.combineTxWithSigs(unsigned, [reordered]).transaction.signature[0]), ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
         });
 
         it('signTransaction refuses signers that do not control from, as the node creators do', async () => {
@@ -853,7 +871,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             await assert.rejects(W.signTransaction(build(), [other]), /^Error: Signer does not control the from address$/);
             await assert.rejects(W.signTransaction(build(), [other, other]), /None of the 2 signers control the from address/);
             await assert.rejects(W.signTransaction(build(), []), /At least one signer/);
-            const signed = await W.signTransaction(build(), [other, owner]);
+            const signed = resolved(await W.signTransaction(build(), [other, owner]));
             assert.equal(signed.signature.length, 2);
             assert.ok(W.validateTransactionSignatures(signed).valid);
             assert.ok(W.validateTransactionAddressOwnership(signed));
@@ -908,18 +926,18 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
                 }
                 assert.notEqual(first.salt, second.salt, 'a fresh salt for every build');
                 assert.notEqual(W.serializeForSigning(first), W.serializeForSigning(second));
-                await W.signTransaction(first, [sender.key]);
-                await W.signTransaction(second, [sender.key]);
-                for (const tx of [first, second]) {
+                const submissions = [await W.signTransaction(first, [sender.key]), await W.signTransaction(second, [sender.key])];
+                for (const submission of submissions) {
+                    const tx = submission.transaction;
                     assert.equal(tx.signature.length, 1);
                     assert.equal(tx.signature[0].scheme, SCHEME_ED25519_MLDSA65);
-                    assert.ok(W.validateTransactionSignatures(tx).valid);
-                    assert.ok(W.validateTransactionAddressOwnership(tx));
+                    assert.ok(W.validateTransactionSignatures(resolved(submission)).valid);
+                    assert.ok(W.validateTransactionAddressOwnership(resolved(submission)));
                     assert.match(W.computeTxId(tx), isTxid);
-                    // as the node receives it: the written form read back
-                    const received = JSON.parse(W.txToString(tx)) as T;
-                    assert.ok(W.validateTransactionSignatures(received).valid);
-                    assert.equal(W.computeTxId(received), W.computeTxId(tx));
+                    // as the node receives it: the written form of the submission read back
+                    const received = JSON.parse(W.encodeDeterministicJSON(submission, { asString: true })) as { transaction: T; detached: DetachedSignatures };
+                    assert.ok(W.validateTransactionSignatures(resolved(received)).valid);
+                    assert.equal(W.computeTxId(received.transaction), W.computeTxId(tx));
                 }
                 assert.notEqual(W.computeTxId(first), W.computeTxId(second), 'two builds of the same payment are two transactions');
             };
@@ -945,7 +963,7 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.notEqual(W.serializeForSigning(bootstrap), W.serializeForSigning(call));
             assert.notEqual(W.pendingTxId(bootstrap), W.pendingTxId(call));
             const detached = await W.getTxSignatures(bootstrap, [sender.key]);
-            const signed = W.combineTxWithSigs(bootstrap, detached);
+            const signed = resolved(W.combineTxWithSigs(bootstrap, detached));
             assert.ok(W.validateTransactionSignatures(signed).valid);
             assert.ok(!W.validateTransactionSignatures({ ...call, signature: detached }).valid);
             // the rules of the contract call hold for it
@@ -1455,10 +1473,10 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
 
         it('the transaction id is the same before and after the transaction goes through the deterministic JSON', async () => {
             const v = hybrid.transfer.tx;
-            const tx = await W.signTransaction(W.buildTransferTx({ from: v.from, to: v.to, amount: v.amount, asset: v.asset, sequence: v.sequence, timestamp: v.timestamp, salt: v.salt }), [account.key]);
+            const { transaction: tx, detached } = await W.signTransaction(W.buildTransferTx({ from: v.from, to: v.to, amount: v.amount, asset: v.asset, sequence: v.sequence, timestamp: v.timestamp, salt: v.salt }), [account.key]);
             const received = JSON.parse(W.txToString(tx)) as TransferTransaction;
             assert.equal(W.computeTxId(received), W.computeTxId(tx));
-            assert.ok(W.validateTransactionSignatures(received).valid);
+            assert.ok(W.validateTransactionSignatures(W.resolveTransaction(received, detached)).valid);
             assert.equal(W.computeTxId(JSON.parse(W.txToString(hybrid.transfer.tx)) as TransferTransaction), hybrid.transfer.txid);
         });
 
@@ -1516,8 +1534,9 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             const collected = [{ ...call.tx.signature[0], receivedAt: 1 }, { ...call.cosignature, receivedAt: 2 }] as unknown as TransactionSignature[];
             const assembled = W.combineTxWithSigs({ ...call.tx, signature: [] }, collected);
             const fields = ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource'];
-            assert.deepEqual(assembled.signature.map(sig => Object.keys(sig)), [fields, fields]);
-            assert.ok(W.validateTransactionSignatures(assembled).valid);
+            assert.deepEqual(assembled.transaction.signature.map(sig => Object.keys(sig)), [fields, fields]);
+            assert.deepEqual(resolved(assembled).signature.map(sig => Object.keys(sig)), [fields, fields]);
+            assert.ok(W.validateTransactionSignatures(resolved(assembled)).valid);
             // a key pair given as a signature never leaves its secret in the transaction
             const withSecret = W.combineTxWithSigs({ ...call.tx, signature: [] }, [{ ...call.tx.signature[0], keysecret: account.key.keysecret } as unknown as TransactionSignature]);
             assert.ok(!JSON.stringify(withSecret).includes(account.key.keysecret));
@@ -1533,13 +1552,110 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.ok(!W.validateTransactionAddressOwnership(transferWith({ ...envelope, keysource: 'location' })));
         });
 
+        it('the compact form of an envelope: signatureHash, detachEnvelope, resolveEnvelope and mergeDetached', async () => {
+            const envelope = envelopeOf(await signed());
+            const fields = ['keysource', 'publickey', 'scheme', 'signature', 'signaturesource'];
+            const hash = W.signatureHash(envelope.signature);
+            assert.match(hash, /^[0-9a-f]{64}$/);
+            // Blake2b-256 over the deterministic JSON of the entries: the bytes a node keeps under the hash
+            assert.equal(hash, blake2b256(W.encodeDeterministicJSON(envelope.signature)).toString('hex'));
+            assert.equal(W.encodeDeterministicJSON(envelope.signature, { asString: true }), JSON.stringify(envelope.signature));
+            const { envelope: compact, detached } = W.detachEnvelope(envelope);
+            assert.deepEqual(compact, { keysource: 'location', publickey: [account.address], scheme: SCHEME_ED25519_MLDSA65, signature: [hash], signaturesource: 'hash' });
+            assert.deepEqual(Object.keys(compact), fields);
+            assert.deepEqual(detached, { publicKeys: { [account.address]: { keysource: 'key', publickey: account.key.publickey, scheme: SCHEME_ED25519_MLDSA65 } }, signatures: { [hash]: envelope.signature } });
+            const full = W.resolveEnvelope(compact, detached);
+            assert.deepEqual(full, envelope);
+            assert.deepEqual(Object.keys(full), fields);
+            assert.ok(W.verify(dataHex, full));
+            // every other field of an envelope is kept, as a block header's envelopes need it
+            const approval = { creatorId: 'c1', ...envelope };
+            const detachedApproval = W.detachEnvelope(approval);
+            assert.deepEqual(Object.keys(detachedApproval.envelope), ['creatorId', ...fields]);
+            assert.deepEqual(W.resolveEnvelope(detachedApproval.envelope, detachedApproval.detached), approval);
+            // what does not belong together is refused, with the reason
+            assert.throws(() => W.detachEnvelope(compact), /does not carry its public key and its signatures themselves/);
+            assert.throws(() => W.resolveEnvelope(envelope, detached), /is not compact/);
+            assert.throws(() => W.resolveEnvelope({ ...compact, publickey: [account.address, other.address] }, detached), /not one address and one signature hash/);
+            assert.throws(() => W.resolveEnvelope(compact, { publicKeys: {}, signatures: detached.signatures }), says(`The public key of ${account.address} is not supplied`));
+            assert.throws(() => W.resolveEnvelope(compact, { publicKeys: detached.publicKeys, signatures: {} }), says(`The signatures of the signature hash ${hash} are not supplied`));
+            const otherKey: SignerPublicKey = { keysource: 'key', publickey: other.key.publickey, scheme: SCHEME_ED25519_MLDSA65 };
+            assert.throws(() => W.resolveEnvelope(compact, { ...detached, publicKeys: { [account.address]: otherKey } }), /does not give that address/);
+            assert.throws(() => W.resolveEnvelope(compact, { ...detached, publicKeys: { [account.address]: { ...detached.publicKeys[account.address], scheme: SCHEME_SECP256K1 } } }), /is not a key of the scheme/);
+            assert.throws(() => W.resolveEnvelope(compact, { ...detached, publicKeys: { [account.address]: { ...detached.publicKeys[account.address], keysource: 'location' } } }), /is not a key of the scheme/);
+            assert.throws(() => W.resolveEnvelope(compact, { ...detached, publicKeys: { [account.address]: { ...detached.publicKeys[account.address], publickey: ['AAAA', 'BBBB'] } } }), /not well formed|does not give that address/);
+            assert.throws(() => W.resolveEnvelope(compact, { ...detached, signatures: { [hash]: [...envelope.signature].reverse() } }), /do not give that hash/);
+            assert.throws(() => W.resolveEnvelope({ ...compact, publickey: ['constructor'] }, detached), /is not supplied/);
+            // one collection of several: a signer's key once, every signature under its hash
+            const second = W.detachEnvelope(envelopeOf(await signed()));
+            const third = W.detachEnvelope(await W.sign(dataHex, other.key));
+            const merged = W.mergeDetached(detached, second.detached, third.detached);
+            assert.deepEqual(Object.keys(merged.publicKeys).sort(), [account.address, other.address].sort());
+            assert.equal(Object.keys(merged.signatures).length, 3);
+            for (const part of [{ envelope: compact, detached }, second, third]) {
+                assert.deepEqual(W.resolveEnvelope(part.envelope, merged), W.resolveEnvelope(part.envelope, part.detached));
+            }
+            assert.deepEqual(W.mergeDetached(), { publicKeys: {}, signatures: {} });
+        });
+
+        it('a transaction with compact envelopes: validateCompactSignatures and resolveTransaction', async () => {
+            const envelope = envelopeOf(await signed());
+            const { envelope: compact, detached } = W.detachEnvelope(envelope);
+            const tx = transferWith(compact);
+            assert.ok(W.validateCompactSignatures(tx).valid);
+            const full = W.resolveTransaction(tx, detached);
+            assert.deepEqual(full, transferWith(envelope));
+            assert.deepEqual(tx.signature, [compact], 'the given transaction is not changed');
+            assert.ok(W.validateTransactionSignatures(full).valid);
+            assert.ok(W.validateTransactionAddressOwnership(full));
+            // the compact transaction itself is not what the signature rules and the ownership rule take
+            assert.match(W.validateTransactionSignatures(tx).error!, /Not resolved/);
+            assert.ok(!W.validateTransactionAddressOwnership(tx));
+            // the txid is that of the compact transaction, and the signing preimage is the same for both
+            assert.notEqual(W.computeTxId(tx), W.computeTxId(full));
+            assert.equal(W.serializeForSigning(tx), W.serializeForSigning(full));
+            const rejected = (sig: unknown, text: RegExp): void => {
+                assert.match(W.validateCompactSignatures(transferWith(sig as TransactionSignature)).error!, text);
+                assert.throws(() => W.resolveTransaction(transferWith(sig as TransactionSignature), detached), text);
+            };
+            rejected(envelope, /Signature 0: Not compact/);
+            rejected({ ...compact, keysource: 'key' }, /Signature 0: Not compact/);
+            rejected({ ...compact, signaturesource: 'signature' }, /Signature 0: Not compact/);
+            rejected({ ...compact, publickey: [account.address, other.address] }, /Signature 0: Its publickey is not one user address/);
+            rejected({ ...compact, publickey: ['x'] }, /Signature 0: Its publickey is not one user address/);
+            rejected({ ...compact, publickey: [hybrid.contractCall.tx.to] }, /Signature 0: Its publickey is not one user address/);
+            rejected({ ...compact, signature: [compact.signature[0].toUpperCase()] }, /Signature 0: Its signature is not one signature hash/);
+            rejected({ ...compact, signature: [compact.signature[0], compact.signature[0]] }, /Signature 0: Its signature is not one signature hash/);
+            rejected({ ...compact, zz: 1 }, /Signature 0: Unexpected field zz/);
+            rejected({ ...compact, scheme: SCHEME_SECP256K1 }, /is not accepted by protocol version 1/);
+            rejected({ ...compact, scheme: SCHEME_MLDSA87 }, /is not implemented/);
+            assert.match(W.validateCompactSignatures({ ...tx, signature: [] }).error!, /cannot be empty/);
+            assert.match(W.validateCompactSignatures({ ...tx, signature: [compact, { ...compact }] }).error!, /Duplicate signature: the signer/);
+            assert.match(W.validateCompactSignatures({ ...tx, signature: [compact, compact, compact, compact] }).error!, /more than 3/);
+            // a key or signatures that are not supplied, or that belong to something else, resolve nothing
+            assert.throws(() => W.resolveTransaction(tx, { publicKeys: {}, signatures: {} }), /is not supplied/);
+            const otherSigned = W.detachEnvelope(envelopeOf(await signed()));
+            assert.throws(() => W.resolveTransaction(tx, otherSigned.detached), /The signatures of the signature hash .* are not supplied/);
+            // a signature that resolves but was made over other data is found by the signature rules
+            assert.match(W.validateTransactionSignatures(W.resolveTransaction({ ...tx, amount: '1' }, detached)).error!, /Invalid signature for publickey/);
+        });
+
         it('the envelopes of a transaction in another order are rejected', async () => {
             const call = hybrid.contractCall;
             const unsigned: ContractCallTransaction = { ...call.tx, signature: [] };
             const [thirdEnvelope] = await W.getTxSignatures(unsigned, [hybrid.accounts[2].key]);
             // ascending by the written text of the key
             const ordered = [thirdEnvelope, call.cosignature, call.tx.signature[0]].sort((a, b) => (a.publickey[0] < b.publickey[0] ? -1 : 1));
-            const tx = W.combineTxWithSigs(unsigned, [call.tx.signature[0], thirdEnvelope, call.cosignature]);
+            const combined = W.combineTxWithSigs(unsigned, [call.tx.signature[0], thirdEnvelope, call.cosignature]);
+            // the compact envelopes are in ascending order of the signers' addresses, and another order is rejected
+            const compact = combined.transaction.signature;
+            assert.deepEqual(compact.map(sig => sig.publickey[0]), compact.map(sig => sig.publickey[0]).sort());
+            for (const otherOrder of [[compact[1], compact[0], compact[2]], [compact[0], compact[2], compact[1]], [compact[2], compact[1], compact[0]], [compact[1], compact[0]]]) {
+                assert.match(W.validateCompactSignatures({ ...combined.transaction, signature: otherOrder }).error!, /must be in ascending order of their scheme and signer address/);
+                assert.throws(() => W.resolveTransaction({ ...combined.transaction, signature: otherOrder }, combined.detached), /ascending order/);
+            }
+            // resolved, they are in ascending order of the keys
+            const tx = resolved(combined);
             assert.deepEqual(tx.signature, ordered);
             assert.ok(W.validateTransactionSignatures(tx).valid);
             for (const otherOrder of [[ordered[1], ordered[0], ordered[2]], [ordered[0], ordered[2], ordered[1]], [ordered[2], ordered[1], ordered[0]], [ordered[1], ordered[0]]]) {
@@ -1549,29 +1665,22 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             }
             // signTransaction writes the order too, whatever the order of the signers
             const two = [hybrid.accounts[0].key, hybrid.accounts[1].key].sort((a, b) => (a.publickey[0] < b.publickey[0] ? -1 : 1)).map(key => key.publickey);
-            const signedCall = await W.signTransaction({ ...unsigned }, [hybrid.accounts[0].key, hybrid.accounts[1].key]);
+            const twoAddresses = [hybrid.accounts[0].address, hybrid.accounts[1].address].sort();
+            const signedSubmission = await W.signTransaction({ ...unsigned }, [hybrid.accounts[0].key, hybrid.accounts[1].key]);
+            assert.deepEqual(signedSubmission.transaction.signature.map(sig => sig.publickey[0]), twoAddresses);
+            const signedCall = resolved(signedSubmission);
             assert.deepEqual(signedCall.signature.map(sig => sig.publickey), two);
-            assert.deepEqual((await W.signTransaction({ ...unsigned }, [hybrid.accounts[1].key, hybrid.accounts[0].key])).signature.map(sig => sig.publickey), two);
+            const otherWay = await W.signTransaction({ ...unsigned }, [hybrid.accounts[1].key, hybrid.accounts[0].key]);
+            assert.deepEqual(otherWay.transaction.signature.map(sig => sig.publickey[0]), twoAddresses);
+            assert.deepEqual(resolved(otherWay).signature.map(sig => sig.publickey), two);
             assert.ok(W.validateTransactionSignatures(signedCall).valid);
         });
 
-        it('the order of envelopes of several schemes and of keys with several entries: scheme name first, then the entries one by one', () => {
+        it('the same entries under two schemes are two signers, and the order is checked among the envelopes of the accepted scheme', () => {
             const call = hybrid.contractCall;
             const unsigned: ContractCallTransaction = { ...call.tx, signature: [] };
             const base = call.tx.signature[0];
             const make = (scheme: string, publickey: string[]): TransactionSignature => ({ ...base, scheme: scheme as SignatureScheme, publickey });
-            const k = base.publickey[0];
-            const expected = [
-                make('ed25519', ['ZZZZ']),
-                make('ed25519+ml-dsa-65', [k]),
-                make('ed25519+ml-dsa-65', [k, 'AAAA']),
-                make('ed25519+ml-dsa-65', [k, 'BBBB']),
-                make('secp256k1', ['AAAA']),
-                make('secp256k1', [k])
-            ];
-            const shuffled = [expected[4], expected[1], expected[5], expected[0], expected[3], expected[2]];
-            assert.deepEqual(W.combineTxWithSigs(unsigned, shuffled).signature, expected);
-            assert.deepEqual(W.combineTxWithSigs(unsigned, [...expected].reverse()).signature, expected);
             // the same entries under two schemes are two signers, not one signer twice; the scheme that is not accepted is named
             const twoSchemes = W.validateTransactionSignatures({ ...unsigned, signature: [make('ed25519+ml-dsa-65', base.publickey), make('secp256k1', base.publickey)] });
             assert.ok(!/Duplicate/.test(twoSchemes.error ?? ''));

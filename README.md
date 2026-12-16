@@ -37,7 +37,7 @@ Node 26 or later is required, as in the other Streembit projects: the crypto pac
 
 ```typescript
 import { AssetId } from 'streembit-bc-types';
-import { configureNetwork, generateMnemonic, seedFromMnemonic, deriveFromSeed, buildTransferTx, signTransaction, txToString, createWalletFile, openWalletFile } from 'streembit-bc-sdk';
+import { configureNetwork, generateMnemonic, seedFromMnemonic, deriveFromSeed, buildTransferTx, signTransaction, createWalletFile, openWalletFile } from 'streembit-bc-sdk';
 import { configureApi, configureReadApi, fetchAccount, submitWithSequenceRetry } from 'streembit-bc-sdk/api';
 
 // The network: the one thing a program states about the chain, once, at its start. The SDK works out the chain id,
@@ -54,12 +54,13 @@ const restored = await openWalletFile(file, 'Correct-Horse#2026');
 const seed = seedFromMnemonic(restored);
 const account = deriveFromSeed(seed, file.scheme, 0, 0);   // the key pair and its address: { keysecret, keysource, publickey, scheme, address }
 
-// A transfer: the chain id and the protocol version are those of the registered network, the next sequence is read from the read mirror; the node receives the signed transaction only.
+// A transfer: the chain id and the protocol version are those of the registered network, the next sequence is read from the read mirror; the node receives the signed transaction with the public keys and signatures of its signers.
 configureReadApi('https://mirror.example.org');      // required: every read goes here
 configureApi('https://node.example.org');            // required: the signed transaction goes here
 const info = await fetchAccount(account.address);
-// Builds and signs with the given sequence; a signer is a key pair, and signTransaction refuses signers of which none controls tx.from
-const signed = async (sequence: number) => txToString(await signTransaction(buildTransferTx({ from: account.address, to: 'S...', amount: '1.5', asset: AssetId.SBRIT, sequence }), [account]));
+// Builds and signs with the given sequence; a signer is a key pair, and signTransaction refuses signers of which none controls tx.from.
+// It gives the submission: { transaction, detached }, the transaction with compact envelopes and the keys and signatures beside it
+const signed = async (sequence: number) => signTransaction(buildTransferTx({ from: account.address, to: 'S...', amount: '1.5', asset: AssetId.SBRIT, sequence }), [account]);
 // Submits; when the mirror was behind and the node names another sequence, signs and submits once more with it
 const { txid } = await submitWithSequenceRetry(info.sequence + 1, signed);
 ```
@@ -96,9 +97,31 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
   field beside it; this is what the software keeps and what `sign` takes. The secret string a person keeps is
   longer and carries its scheme and a checksum; `decodeSecret` reads it once, where it comes in (an
   environment variable, a command line, a file).
-- **Unresolved envelopes.** An envelope whose key is a location (`keysource: 'location'`) or whose signature is
-  a hash (`signaturesource: 'hash'`) has to be resolved by the caller first: `verify` throws for it and
-  `validateTransactionSignatures` answers that it is not resolved.
+- **The compact form.** A transaction and a block header carry every envelope in the compact form:
+  `keysource: 'location'` with one `publickey` entry, the signer's address, and `signaturesource: 'hash'` with
+  one `signature` entry, the signature hash. The public key and the signature entries themselves travel beside
+  the transaction, the set or the block as one `DetachedSignatures` of `streembit-bc-types`: the public keys by
+  signer address, the signature entries by signature hash. Whoever sends a compact envelope sends its key and
+  signatures with it; nothing is read from a stored key. The transaction id, the signing preimage and the block
+  hash are those of the compact form.
+- **Signature hash.** `signatureHash(entries)` is Blake2b-256 over the deterministic JSON of the signature
+  entries, 64 lower-case hex characters; the hashed bytes are what a node keeps under `NSkey.signature(hash)`.
+- **Making the compact form.** `signTransaction` and `combineTxWithSigs` give a `TransactionSubmission`,
+  `{ transaction, detached }`, and `signBlockAsCreator` gives `{ block, detached }`. `detachEnvelope(envelope)`
+  turns any full envelope, as `sign` gives it, into `{ envelope, detached }`; it keeps the envelope's other
+  fields, so it serves a set attestation and a creator approval too. `mergeDetached(...parts)` makes one
+  collection of several, for a block from its header and its transactions.
+- **Checking the compact form.** `resolveEnvelope(envelope, detached)` gives the full envelope and throws, with
+  the reason, when the key or the signatures are not supplied, the key does not give the address the envelope
+  names or the entries do not give the hash it names. `resolveTransaction(tx, detached)` applies the rules of
+  the compact form (`validateCompactSignatures`: one user address and one hash in each envelope, the five
+  fields, ascending order of scheme and address, no signer twice) and gives the resolved copy, its envelopes in
+  the order of the keys. `validateTransactionSignatures` and `validateTransactionAddressOwnership` take that
+  resolved copy; `verifyCreatorSignature(block, detached)` resolves the approval itself. The transaction id is
+  never computed from a resolved copy.
+- **Unresolved envelopes.** `verify` throws for a compact envelope and `validateTransactionSignatures` answers
+  that it is not resolved. `sign`, `verify` and the contract statements work with the full envelope: they are
+  neither a transaction nor a block.
 - **Implemented schemes.** `secp256k1`, `secp256r1`, `ed25519`, `ml-dsa-65`, `secp256k1+ml-dsa-65` and
   `ed25519+ml-dsa-65` are implemented in the crypto package. A scheme that is not implemented yet, such as
   `ml-dsa-87`, is refused with a message that says so: `validateTransactionSignatures` answers "The signature
@@ -311,6 +334,8 @@ name the one it expects (`ERR_INVALID_SEQUENCE`, `details.expected`); the transa
 again with that sequence and submitted once more. `submitWithSequenceRetry(sequence, signedTransaction)` does
 both steps: it calls `signedTransaction` with the sequence to sign with, once, or twice when the node names
 another one, and answers the node's result with the sequence the accepted transaction carries.
+`signedTransaction` gives the `TransactionSubmission` of `signTransaction`, and `submitTransaction(submission)`
+sends it as deterministic JSON: the transaction with the public keys and signatures of its signers, every time.
 
 Faucet: `requestFaucet(address)` asks the Accountable Node of a test network for SBRIT to pay transaction fees
 with, and answers `{ txid, status, amount }`. The request needs no signature. The faucet exists on the networks
@@ -322,7 +347,7 @@ invalid address, for an address that holds the amount already, and while the nod
 Multisig: a contract call that needs several signatures is parked at the Accountable Node, which collects the
 signatures and submits the transaction when the threshold is reached. The requests are kept by the node alone,
 not on the chain, so all five calls go to the node address. `createMultisigRequest(unsignedTx, signature)`
-parks the unsigned call with its sender's own signature (`getTxSignatures`); a sender has one open request and
+parks the unsigned call with its sender's own signature (`getTxSignatures`, which gives full envelopes: a request collects the keys and signatures themselves); a sender has one open request and
 it expires one hour after the transaction's timestamp. `fetchMultisigRequests(signer, status)` lists the
 requests in which the public key is an authorised signer; `signer` is the public key, sent as one
 `signer` value, its public key string (`encodePublicKey`), which carries its scheme. `fetchMultisigRequest(id)` reads one.
@@ -340,11 +365,12 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `base58` | Base58 and Base58Check with one or two version bytes |
 | `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), a contract address with the chain id of the registered network, validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
 | `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`; for `ed25519`, by SLIP-0010: `m/44'/19640701'/<account>'/0'/<index>'`, hardened at every level; for `ed25519+ml-dsa-65`: the Ed25519 key as for `ed25519`, and the seed of the ML-DSA-65 key from `m/44'/19640701'/<account>'/1'/<index>'`). `findWalletAccount` and `findWalletAddress`: the key pair, or the public key, of an address of the wallet |
+| `detached` | the compact form of a signature envelope: `signatureHash`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached` |
 | `signing` | signing and verifying through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; the registration of the program, `configureNetwork(network, chainId?)`, `configuredNetwork` and `configuredChainId`, whose protocol version `sign` and `verify` apply; every signature is made with the context string `streembit`, which a scheme without a context ignores |
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |
-| `transaction` | transfer and contract call builders, which write the chain id and the protocol version of the registered network, `serializeForSigning`, `computeTxId`, `validateAmount`; multisig: `getTxSignatures`, `signTransaction`, `combineTxWithSigs`, `validateTransactionSignatures`, `validateTransactionAddressOwnership`, `pendingTxId` |
-| `block` | the block hash, the creator's block signature and its verification, by the protocol version of the block header, the attestation hash |
+| `transaction` | transfer and contract call builders, which write the chain id and the protocol version of the registered network, `serializeForSigning`, `computeTxId`, `validateAmount`; signing and multisig: `signTransaction` and `combineTxWithSigs`, which give the transaction with compact envelopes and its detached keys and signatures, `getTxSignatures`, `pendingTxId`; checking: `validateCompactSignatures`, `resolveTransaction`, and for the resolved copy `validateTransactionSignatures` and `validateTransactionAddressOwnership` |
+| `block` | the block hash, the creator's block signature, a compact approval with its detached part, and its verification with that part, by the protocol version of the block header, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance; signed with the chain id of the registered network, and verified for that network and chain |
 | `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |
 | `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`); the file's `scheme` field is the signature scheme of the wallet's keys, `walletSchemeOf(network)` for a new wallet; a file is created only with a scheme the protocol version of its `network` accepts |

@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
 import { CHAIN_ID, SCHEME_ED25519, SCHEME_SECP256K1 } from 'streembit-bc-types';
-import type { NetworkName, SignerPublicKey, SignatureEnvelope, SignatureScheme } from 'streembit-bc-types';
+import type { NetworkName, SignerPublicKey, SignatureEnvelope, SignatureScheme, TransactionSubmission } from 'streembit-bc-types';
 
 import * as api from '../src/api';
 import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT, configureNetwork, buildContractCallTx, encodeDeterministicJSON } from '../src';
@@ -19,6 +19,9 @@ import type { WalletMetadata } from '../src';
 configureNetwork('devnet');
 
 const ACCOUNT = 'SMwB3Yytvt11n79jTCBwfComY8CsBsxjd3';
+/** A stand-in for a signed transaction with its detached part; the client sends it as deterministic JSON and reads nothing of it */
+const submissionOf = (transaction: Record<string, unknown>): TransactionSubmission => ({ transaction, detached: { publicKeys: {}, signatures: {} } }) as unknown as TransactionSubmission;
+const SUBMISSION = submissionOf({ type: 'transfer' });
 const CONTRACT = 'CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2';
 
 let server: Server;
@@ -90,11 +93,11 @@ describe('Accountable Node API client', () => {
         await assert.rejects(api.fetchTransactions(ACCOUNT, 5), (err: unknown) => err instanceof api.ApiError && /fee that is not an object/.test(err.message));
     });
 
-    it('submits the transaction JSON as the request body', async () => {
-        const result = await api.submitTransaction('{"type":"transfer"}');
+    it('submits the transaction with its detached part as deterministic JSON in the request body', async () => {
+        const result = await api.submitTransaction(SUBMISSION);
         assert.equal(result.txid, 'f'.repeat(64));
         assert.equal(result.status, 'included');
-        assert.equal(lastBody, '{"type":"transfer"}');
+        assert.equal(lastBody, '{"detached":{"publicKeys":{},"signatures":{}},"transaction":{"type":"transfer"}}');
     });
 
     it('reports missing fields, non-JSON bodies and HTTP errors as ApiError', async () => {
@@ -107,7 +110,7 @@ describe('Accountable Node API client', () => {
         const node = api.apiBaseUrl();
         const read = api.readApiBaseUrl();
         api.configureApi('');
-        await assert.rejects(api.submitTransaction('{"type":"transfer"}'), (err: unknown) => err instanceof api.ApiError && /node API address is required/.test(err.message));
+        await assert.rejects(api.submitTransaction(SUBMISSION), (err: unknown) => err instanceof api.ApiError && /node API address is required/.test(err.message));
         api.configureApi(node);
         api.configureReadApi('');
         await assert.rejects(api.fetchStatus(), (err: unknown) => err instanceof api.ApiError && /read API address is required/.test(err.message));
@@ -137,7 +140,7 @@ describe('Node address and read address', () => {
         await api.fetchAccount(ACCOUNT);
         await api.fetchTransactions(ACCOUNT, 2);
         await api.fetchContract(CONTRACT);
-        await api.submitTransaction('{"type":"transfer"}');
+        await api.submitTransaction(SUBMISSION);
     }
 
     function clearHits(): void {
@@ -162,7 +165,7 @@ describe('Node address and read address', () => {
         assert.equal(api.readApiBaseUrl(), '');
         clearHits();
         await assert.rejects(api.fetchStatus(), (err: unknown) => err instanceof api.ApiError && /read API address is required/.test(err.message));
-        await api.submitTransaction('{"type":"transfer"}');
+        await api.submitTransaction(SUBMISSION);
         assert.deepEqual(nodeHits, ['POST /api/v1/transactions']);
         assert.deepEqual(readHits, []);
     });
@@ -191,10 +194,10 @@ describe('Node address and read address', () => {
         api.configureApi(nodeUrl);
         api.configureReadApi(closed.url);
         await assert.rejects(api.fetchStatus(), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The read API at ${closed.url} did not answer`));
-        await api.submitTransaction('{"type":"transfer"}');
+        await api.submitTransaction(SUBMISSION);
         api.configureApi(closed.url);
         api.configureReadApi(readUrl);
-        await assert.rejects(api.submitTransaction('{}'), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The node API at ${closed.url} did not answer`));
+        await assert.rejects(api.submitTransaction(SUBMISSION), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The node API at ${closed.url} did not answer`));
         await assert.rejects(api.fetchAccount('bad'), (err: unknown) => err instanceof api.ApiError && err.message.startsWith(`The read API at ${readUrl}: `) && /"balance"/.test(err.message));
     });
 });
@@ -713,10 +716,11 @@ describe('Submission with the sequence the node names', () => {
     const bodies: string[] = [];
     /** The sequences the transaction was built and signed with */
     const signedWith: number[] = [];
-    const signedTransaction = async (sequence: number): Promise<string> => {
+    const signedTransaction = async (sequence: number): Promise<TransactionSubmission> => {
         signedWith.push(sequence);
-        return JSON.stringify({ type: 'transfer', sequence });
+        return submissionOf({ type: 'transfer', sequence });
     };
+    const bodyOf = (sequence: number): string => `{"detached":{"publicKeys":{},"signatures":{}},"transaction":{"sequence":${sequence},"type":"transfer"}}`;
     const refusal = (expected: unknown, code = 'ERR_INVALID_SEQUENCE'): { status: number; body: unknown } =>
         ({ status: 400, body: { error: code, message: 'refused', details: expected === undefined ? undefined : { expected } } });
 
@@ -752,14 +756,14 @@ describe('Submission with the sequence the node names', () => {
         arrange();
         assert.deepEqual(await api.submitWithSequenceRetry(5, signedTransaction), { txid: TXID, status: 'included', sequence: 5, resubmitted: false });
         assert.deepEqual(signedWith, [5]);
-        assert.deepEqual(bodies, ['{"type":"transfer","sequence":5}']);
+        assert.deepEqual(bodies, [bodyOf(5)]);
     });
 
     it('a refused sequence: the transaction is built and signed again with the sequence the node names, and submitted once more', async () => {
         arrange(refusal(7));
         assert.deepEqual(await api.submitWithSequenceRetry(5, signedTransaction), { txid: TXID, status: 'included', sequence: 7, resubmitted: true });
         assert.deepEqual(signedWith, [5, 7]);
-        assert.deepEqual(bodies, ['{"type":"transfer","sequence":5}', '{"type":"transfer","sequence":7}']);
+        assert.deepEqual(bodies, [bodyOf(5), bodyOf(7)]);
     });
 
     it('there is one second submission, never a loop: its refusal is thrown as it came', async () => {

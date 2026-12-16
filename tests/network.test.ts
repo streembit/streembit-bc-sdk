@@ -90,17 +90,19 @@ describe('while no network is stated', () => {
         const v = hybrid.transfer.tx;
         assert.ok(W.validateTransactionSignatures(v).valid);
         const tx: TransferTransaction = { ...v, signature: [] };
-        await W.signTransaction(tx, [key]);
-        assert.ok(W.validateTransactionSignatures(tx).valid);
+        const submission = await W.signTransaction(tx, [key]);
+        assert.ok(W.validateTransactionSignatures(W.resolveTransaction(submission.transaction, submission.detached)).valid);
         assert.equal((await W.getTxSignatures({ ...tx, signature: [] }, [key])).length, 1);
         assert.equal(W.computeTxId(v), hybrid.transfer.txid);
     });
 
     it('a block is signed and verified by the protocol version of its header', async () => {
         const block = blockVectors.cases.plain.block;
-        assert.equal(verifyCreatorSignature(block), true);
+        // the vector's approval carries its key and signatures: the block carries the compact form of it
+        const approval = W.detachEnvelope(block.header.creatorApproval);
+        assert.equal(verifyCreatorSignature({ ...block, header: { ...block.header, creatorApproval: approval.envelope } }, approval.detached), true);
         const signed = await signBlockAsCreator(block, blockVectors.creatorId, blockVectors.key);
-        assert.equal(verifyCreatorSignature(signed), true);
+        assert.equal(verifyCreatorSignature(signed.block, signed.detached), true);
     });
 
     it('a wallet file is created for the network it names; keys, addresses and key strings need no network', async () => {
@@ -160,7 +162,8 @@ describe('configureNetwork', () => {
             assert.equal(W.configuredChainId(), NETWORK_CHAIN_IDS[network][0], network);
             // the vectors are of the first chain of devnet
             assert.equal(W.serializeForSigning(tx) === hybrid.transfer.preimageHex, network === 'devnet', network);
-            assert.ok(W.validateTransactionSignatures(await W.signTransaction(tx, [key])).valid, network);
+            const submission = await W.signTransaction(tx, [key]);
+            assert.ok(W.validateTransactionSignatures(W.resolveTransaction(submission.transaction, submission.detached)).valid, network);
         }
         // the second chain of a network, named at the registration
         W.configureNetwork('testnet', CHAIN_ID.TESTNET_2);

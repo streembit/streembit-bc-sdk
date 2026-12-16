@@ -15,19 +15,28 @@
  * A signature is the envelope { keysource, publickey, scheme, signature, signaturesource } of a signature scheme,
  * built with its fields in that order: the txid hashes the signature list as written, and a received transaction
  * has its fields in that alphabetical order, so the builder and the receiver compute the same txid.
+ * A signed transaction carries its envelopes in the compact form (./detached): the publickey entry is the signer's
+ * address and the signature entry is the signature hash. The public keys and the signatures themselves are the
+ * DetachedSignatures beside it; signTransaction and combineTxWithSigs give both as a TransactionSubmission, which
+ * is what a client submits. The txid and the signing preimage are those of the compact transaction.
  * A signed transaction has one form and so one txid: an envelope has exactly these five fields, and several
  * envelopes are in ascending order of their scheme name, then of their publickey entries one by one, compared as
- * the written text. The functions here write that order, whatever the order of the signers or of the collected
- * signatures, and validateTransactionSignatures rejects an envelope with another field and envelopes in another
- * order.
+ * the written text; for compact envelopes that is the order of the signers' addresses. The functions here write
+ * that order, whatever the order of the signers or of the collected signatures, and validateCompactSignatures
+ * rejects an envelope with another field and envelopes in another order.
+ * Checking a received transaction: resolveTransaction applies the rules of the compact form and gives the resolved
+ * copy, its envelopes carrying the keys and signatures themselves, in the order of the keys;
+ * validateTransactionSignatures and validateTransactionAddressOwnership take that resolved copy. The txid is never
+ * computed from a resolved copy.
  * Which schemes sign and verify a transaction is the rule of the protocol version it carries: tx.version, which
  * the builder wrote, and the schemes CHAIN_SCHEMES of streembit-bc-types lists for that version. getTxSignatures and signTransaction refuse to sign
  * with any other scheme, and validateTransactionSignatures rejects an envelope of any other scheme.
  * A signer is a key pair (TxSignParam): the public key with its keysecret.
  *
- * Multisig: getTxSignatures produces the detached signatures of several signers over the same preimage,
- * combineTxWithSigs puts collected signatures into the unsigned transaction, validateTransactionSignatures
- * applies the node's signature rules, pendingTxId is the identity of a transaction waiting for signatures.
+ * Multisig: getTxSignatures produces the full envelopes of several signers over the same preimage, which is what
+ * is collected; combineTxWithSigs puts the collected envelopes into the unsigned transaction in the compact form
+ * and gives the detached part with it, validateTransactionSignatures applies the node's signature rules to the
+ * resolved transaction, pendingTxId is the identity of a transaction waiting for signatures.
  * The signature threshold and the policy of who may co-sign belong to the target contract and the node.
  *
  * The transaction types and the protocol constants come from streembit-bc-types; nothing is redeclared here.
@@ -36,10 +45,11 @@
 import type { Decimal } from 'decimal.js';
 import { Dec } from './decimal';
 import { TxType, AssetId, SBRIT_FEE_AMOUNT, ContractLocation, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
-import type { Transaction, TransferTransaction, ContractCallTransaction, BootstrapCallTx, TransactionSignature, TxSignParam } from 'streembit-bc-types';
+import type { Transaction, TransferTransaction, ContractCallTransaction, BootstrapCallTx, TransactionSignature, TxSignParam, DetachedSignatures, TransactionSubmission } from 'streembit-bc-types';
 import { encodeDeterministicJSON, bytesToHex, concat, utf8ToBytes, hexToBytes, randomBytes } from './encoding';
 import { blake2b256, createSalt } from './hashing';
-import { publicKeyOwnsAddress } from './address';
+import { publicKeyOwnsAddress, isUserAddress } from './address';
+import { detachEnvelope, resolveEnvelope, mergeDetached } from './detached';
 import { isSchemeImplemented } from './signing';
 import { signForVersion, verifyForVersion, isSchemeAccepted, notAcceptedText, statedVersion, statedChainId } from './versioned';
 
@@ -269,7 +279,7 @@ function compareEnvelopes(a: TransactionSignature, b: TransactionSignature): num
     return a.publickey.length - b.publickey.length;
 }
 
-/** Detached signatures of the signers over the transaction's signing preimage, in the order of the envelopes of a transaction, not of the signers given. Throws for a signer whose scheme the protocol version of the transaction does not accept. */
+/** The full envelopes of the signers over the transaction's signing preimage, each carrying its key and its signatures, in the order of full envelopes, not of the signers given: what a multisig request collects. Throws for a signer whose scheme the protocol version of the transaction does not accept. */
 export async function getTxSignatures(tx: Transaction, signers: TxSignParam[]): Promise<TransactionSignature[]> {
     const dataHex = serializeForSigning(tx);
     const signatures: TransactionSignature[] = [];
@@ -279,19 +289,35 @@ export async function getTxSignatures(tx: Transaction, signers: TxSignParam[]): 
     return signatures.sort(compareEnvelopes);
 }
 
-/** Sign the transaction with the signers and set tx.signature. As the node's creators, refuses when no signer controls tx.from. */
-export async function signTransaction<T extends Transaction>(tx: T, signers: TxSignParam[]): Promise<T> {
+/** The envelopes in the compact form, each with exactly its five fields in their order and the envelopes in their one order, with the detached part of all of them. */
+function compactSignatures(signatures: TransactionSignature[]): { signature: TransactionSignature[]; detached: DetachedSignatures } {
+    const parts = signatures.map(sig => detachEnvelope(sig));
+    return {
+        signature: parts
+            .map(({ envelope }) => ({ keysource: envelope.keysource, publickey: envelope.publickey, scheme: envelope.scheme, signature: envelope.signature, signaturesource: envelope.signaturesource }))
+            .sort(compareEnvelopes),
+        detached: mergeDetached(...parts.map(part => part.detached))
+    };
+}
+
+/**
+ * Sign the transaction with the signers: sets tx.signature to the compact envelopes and gives the transaction with
+ * the public keys and signatures of its signers, the submission a client sends. As the node's creators, refuses
+ * when no signer controls tx.from.
+ */
+export async function signTransaction<T extends Transaction>(tx: T, signers: TxSignParam[]): Promise<TransactionSubmission & { transaction: T }> {
     if (signers.length === 0) {
         throw new Error('At least one signer is required');
     }
     if (!signers.some(signer => publicKeyOwnsAddress(tx.from, signer))) {
         throw new Error(signers.length === 1 ? 'Signer does not control the from address' : `None of the ${signers.length} signers control the from address: ${tx.from}`);
     }
-    tx.signature = await getTxSignatures(tx, signers);
-    return tx;
+    const compact = compactSignatures(await getTxSignatures(tx, signers));
+    tx.signature = compact.signature;
+    return { transaction: tx, detached: compact.detached };
 }
 
-/** The node's ownership rule: at least one envelope controls tx.from, the address computed from its scheme and public key. False when there are no signatures; an envelope whose key is a location controls nothing here. */
+/** The node's ownership rule, for a resolved transaction (resolveTransaction): at least one envelope controls tx.from, the address computed from its scheme and public key. False when there are no signatures; an envelope whose key is a location controls nothing here. */
 export function validateTransactionAddressOwnership(tx: Transaction): boolean {
     if (!tx.signature || !Array.isArray(tx.signature) || tx.signature.length === 0) {
         return false;
@@ -304,8 +330,11 @@ function isEntries(value: unknown): value is string[] {
     return Array.isArray(value) && value.length > 0 && value.every(entry => typeof entry === 'string' && entry.length > 0);
 }
 
-/** Put collected signatures into an unsigned contract call or bootstrap call. */
-export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapCallTx>(tx: T, signatures: TransactionSignature[]): T {
+/**
+ * Put collected signatures, full envelopes as getTxSignatures gives them, into an unsigned contract call or
+ * bootstrap call: the transaction with the compact envelopes, and the public keys and signatures of its signers.
+ */
+export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapCallTx>(tx: T, signatures: TransactionSignature[]): TransactionSubmission & { transaction: T } {
     if (signatures.length === 0) {
         throw new Error('At least one signature is required');
     }
@@ -357,19 +386,98 @@ export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapC
         }
     }
     // Each envelope is written with exactly its five fields in their order, and the envelopes in their one order, as the txid needs it
-    return {
-        ...tx,
-        signature: signatures
-            .map(sig => ({ keysource: sig.keysource, publickey: sig.publickey, scheme: sig.scheme, signature: sig.signature, signaturesource: sig.signaturesource }))
-            .sort(compareEnvelopes)
-    };
+    const compact = compactSignatures(signatures);
+    return { transaction: { ...tx, signature: compact.signature }, detached: compact.detached };
+}
+
+/** The written form of a signature hash: 64 lower-case hex characters */
+const SIGNATURE_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * The rules of the compact form, which a transaction carries its envelopes in: non-empty, at most
+ * MAX_ALLOWED_SIGNATURES, every envelope has exactly the fields keysource, publickey, scheme, signature and
+ * signaturesource, keysource 'location' with one entry, a user address, signaturesource 'hash' with one entry, a
+ * signature hash, a scheme that is implemented and that the protocol version of the transaction accepts, no signer
+ * twice, and the envelopes in ascending order of scheme and address. No signature is verified here: that is
+ * validateTransactionSignatures, over the resolved transaction.
+ */
+export function validateCompactSignatures(tx: Transaction): SignatureValidationResult {
+    if (!tx.signature || !Array.isArray(tx.signature)) {
+        return { valid: false, error: 'Missing or invalid signature array' };
+    }
+    if (tx.signature.length === 0) {
+        return { valid: false, error: 'Signature array cannot be empty' };
+    }
+    if (tx.signature.length > MAX_ALLOWED_SIGNATURES) {
+        return { valid: false, error: `Signature array cannot have more than ${MAX_ALLOWED_SIGNATURES} signatures` };
+    }
+    const seenSigners = new Set<string>();
+    for (let i = 0; i < tx.signature.length; i++) {
+        const sig = tx.signature[i];
+        if (!sig || !isEntries(sig.publickey) || !isEntries(sig.signature)) {
+            return { valid: false, error: `Signature ${i}: Missing publickey or signature` };
+        }
+        if (typeof sig.scheme !== 'string' || sig.scheme.length === 0) {
+            return { valid: false, error: `Signature ${i}: Missing scheme` };
+        }
+        const unexpected = Object.keys(sig).find(field => !ENVELOPE_FIELDS.includes(field));
+        if (unexpected !== undefined) {
+            return { valid: false, error: `Signature ${i}: Unexpected field ${unexpected}; a signature has the fields ${ENVELOPE_FIELDS.join(', ')} only` };
+        }
+        if (sig.keysource !== 'location' || sig.signaturesource !== 'hash') {
+            return { valid: false, error: `Signature ${i}: Not compact; its keysource is not "location" or its signaturesource is not "hash"` };
+        }
+        if (sig.publickey.length !== 1 || !isUserAddress(sig.publickey[0])) {
+            return { valid: false, error: `Signature ${i}: Its publickey is not one user address` };
+        }
+        if (sig.signature.length !== 1 || !SIGNATURE_HASH.test(sig.signature[0])) {
+            return { valid: false, error: `Signature ${i}: Its signature is not one signature hash` };
+        }
+        if (!isSchemeImplemented(sig.scheme)) {
+            return { valid: false, error: `Signature ${i}: The signature scheme "${sig.scheme}" is not implemented` };
+        }
+        if (!isSchemeAccepted(sig.scheme, tx.version)) {
+            return { valid: false, error: `Signature ${i}: ${notAcceptedText(sig.scheme, tx.version)}` };
+        }
+        if (seenSigners.has(sig.publickey[0])) {
+            return { valid: false, error: `Duplicate signature: the signer ${sig.publickey[0]} appears multiple times` };
+        }
+        seenSigners.add(sig.publickey[0]);
+    }
+    for (let i = 1; i < tx.signature.length; i++) {
+        if (compareEnvelopes(tx.signature[i - 1], tx.signature[i]) > 0) {
+            return { valid: false, error: `Signature ${i}: Signatures must be in ascending order of their scheme and signer address` };
+        }
+    }
+    return { valid: true };
 }
 
 /**
- * The node's signature rules: non-empty, at most MAX_ALLOWED_SIGNATURES, every envelope has exactly the fields keysource,
+ * The resolved copy of a transaction that carries compact envelopes: every envelope with the public key and the
+ * signatures it stands for, taken from the detached part, each with exactly its five fields and the envelopes in
+ * the order of full envelopes, by scheme and public key, as validateTransactionSignatures requires. The rules of
+ * the compact form are applied first (validateCompactSignatures), and resolveEnvelope checks every key against its
+ * address and every signature list against its hash. Throws with the reason of the first failure. The given
+ * transaction is not changed; its txid is that of the compact transaction, never of the copy.
+ */
+export function resolveTransaction<T extends Transaction>(tx: T, detached: DetachedSignatures): T {
+    const compact = validateCompactSignatures(tx);
+    if (!compact.valid) {
+        throw new Error(compact.error);
+    }
+    const signature = tx.signature
+        .map(sig => resolveEnvelope(sig, detached))
+        .map(sig => ({ keysource: sig.keysource, publickey: sig.publickey, scheme: sig.scheme, signature: sig.signature, signaturesource: sig.signaturesource }))
+        .sort(compareEnvelopes);
+    return { ...tx, signature };
+}
+
+/**
+ * The node's signature rules, for a resolved transaction (resolveTransaction): non-empty, at most MAX_ALLOWED_SIGNATURES, every envelope has exactly the fields keysource,
  * publickey, scheme, signature and signaturesource, unique signers, the envelopes in ascending order of scheme and public
  * key, and every envelope verifies over the preimage with its scheme. An envelope that is not resolved, its key a
- * location or its signature a hash, is not valid here: the caller resolves it first. An envelope of a scheme that
+ * location or its signature a hash, is not valid here: the caller resolves the transaction first, with
+ * resolveTransaction. An envelope of a scheme that
  * is not implemented is not valid, with a text that says so, and so is an envelope of a scheme that the protocol
  * version of the transaction (tx.version) does not accept, CHAIN_SCHEMES of streembit-bc-types.
  */

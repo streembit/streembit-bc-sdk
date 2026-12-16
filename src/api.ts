@@ -116,7 +116,7 @@
  */
 
 import { ErrorCode } from 'streembit-bc-types';
-import type { StateDiffRole, ContractCallTransaction, TransactionSignature, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
+import type { StateDiffRole, ContractCallTransaction, TransactionSignature, TransactionSubmission, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from './encoding';
 import { encodePublicKey } from './utility';
 import { Dec } from './decimal';
@@ -917,9 +917,9 @@ export async function fetchTrades(limit = 20, before?: string): Promise<TradesPa
     });
 }
 
-/** Submit a signed transaction (the JSON txToString produces) to the node address. */
-export function submitTransaction(txJson: string): Promise<SubmitResult> {
-    return request('node', ENDPOINTS.submit(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: txJson }, body => {
+/** Submit a signed transaction to the node address: the transaction with the public keys and signatures of its signers, as signTransaction gives it, sent as deterministic JSON. */
+export function submitTransaction(submission: TransactionSubmission): Promise<SubmitResult> {
+    return request('node', ENDPOINTS.submit(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeDeterministicJSON(submission, { asString: true }) }, body => {
         if (!isRecord(body)) throw new ApiError('The submission response is not an object');
         return { txid: expectString(body, 'txid', 'submission'), status: body.status === 'pending' ? 'pending' : 'included' };
     });
@@ -932,10 +932,10 @@ export function submitTransaction(txJson: string): Promise<SubmitResult> {
  * again with that sequence and submitted once more. There is one such second submission, never a loop; any
  * other refusal, and a refusal of the second submission, is thrown as it came.
  * @param sequence The sequence of the first submission: the account's sequence from fetchAccount plus one
- * @param signedTransaction Builds and signs the transaction with the given sequence and returns the JSON txToString produces; called once, or twice when the node names another sequence
+ * @param signedTransaction Builds and signs the transaction with the given sequence and returns the submission signTransaction gives; called once, or twice when the node names another sequence
  * @returns The node's answer, the sequence the accepted transaction carries and whether it took the second submission
  */
-export async function submitWithSequenceRetry(sequence: number, signedTransaction: (sequence: number) => Promise<string>): Promise<SequencedSubmitResult> {
+export async function submitWithSequenceRetry(sequence: number, signedTransaction: (sequence: number) => Promise<TransactionSubmission>): Promise<SequencedSubmitResult> {
     try {
         const result = await submitTransaction(await signedTransaction(sequence));
         return { ...result, sequence, resubmitted: false };

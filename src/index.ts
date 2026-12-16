@@ -12,6 +12,7 @@ export * from './base58';
 export * from './address';
 export * from './keys';
 export * from './signing';
+export * from './detached';
 export * from './utility';
 export * from './transaction';
 export * from './block';

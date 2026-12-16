@@ -1,7 +1,8 @@
 // Block hash and creator signature against the vectors of tests/block-vectors.json. The creator approval is a
 // signature envelope of the scheme ed25519+ml-dsa-65, the one the protocol version of the block header accepts; it
-// is written by scripts/vectors.ts with @noble/curves and @noble/post-quantum. The transaction signatures and the
-// attestation carry placeholders. A block is signed and verified by the version in its header: no network is stated.
+// is written by scripts/vectors.ts with @noble/curves and @noble/post-quantum, with its key and signatures
+// themselves: a block carries the compact form of it, which the tests make with detachEnvelope. The transaction
+// signatures and the attestation carry placeholders. A block is signed and verified by the version in its header: no network is stated.
 // The tiny and huge cases carry amounts that decimal.js would print in exponent form under its default
 // toExpNeg/toExpPos, so they fail if the decimal configuration regresses.
 
@@ -11,7 +12,7 @@ import assert from 'node:assert/strict';
 import { CHAIN_ID, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65 } from 'streembit-bc-types';
 import type { Block, TxSignParam } from 'streembit-bc-types';
 import { computeBlockHash, createCreatorSignaturePreimage, getTotalValue, signBlockAsCreator, verifyCreatorSignature } from '../src/block';
-import { bytesToHex, blake2b256, encodeU32LE, encodeU64LE, createKeyPair, isKeyPair } from '../src/index';
+import { bytesToHex, blake2b256, encodeU32LE, encodeU64LE, createKeyPair, isKeyPair, createUserAddress, signatureHash, detachEnvelope, resolveEnvelope, mergeDetached } from '../src/index';
 import vectors from './block-vectors.json';
 
 interface Vector {
@@ -41,47 +42,75 @@ describe('block hash and creator signature', () => {
             assert.deepEqual(v.block.header.creatorApproval.signature, v.signature);
             assert.deepEqual(v.block.header.creatorApproval.publickey, KEY.publickey);
             assert.equal(v.block.header.creatorApproval.scheme, SCHEME_ED25519_MLDSA65);
-            assert.equal(verifyCreatorSignature(v.block), true);
+            // the block carries the compact form of the vector's approval; the preimage does not hold the approval
+            const approval = detachEnvelope(v.block.header.creatorApproval);
+            const carried: Block = { ...v.block, header: { ...v.block.header, creatorApproval: approval.envelope } };
+            assert.equal(computeBlockHash(carried), v.blockHash);
+            assert.equal(verifyCreatorSignature(carried, approval.detached), true);
+            assert.equal(verifyCreatorSignature(v.block, approval.detached), false, 'an approval that carries its key itself is not the form a block carries');
         });
     }
 
     it('signs a block so that verifyCreatorSignature accepts it, and rejects tampering', async () => {
         assert.ok(isKeyPair(KEY));
+        const creatorAddress = createUserAddress(KEY);
         const unsigned: Block = { ...cases.plain.block, header: { ...cases.plain.block.header, creatorApproval: { creatorId: '', keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' } } };
-        const signed = await signBlockAsCreator(unsigned, vectors.creatorId, KEY);
-        assert.deepEqual(Object.keys(signed.header.creatorApproval), ['creatorId', 'keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
-        assert.equal(signed.header.creatorApproval.creatorId, vectors.creatorId);
-        assert.deepEqual(signed.header.creatorApproval.publickey, KEY.publickey);
-        assert.equal(signed.header.creatorApproval.scheme, SCHEME_ED25519_MLDSA65);
-        assert.equal(signed.header.creatorApproval.signature.length, 2);
-        assert.notDeepEqual(signed.header.creatorApproval.signature, cases.plain.signature, 'a new signature of the same block differs');
-        assert.equal(verifyCreatorSignature(signed), true);
+        const { block: signed, detached } = await signBlockAsCreator(unsigned, vectors.creatorId, KEY);
+        const approval = signed.header.creatorApproval;
+        assert.deepEqual(Object.keys(approval), ['creatorId', 'keysource', 'publickey', 'scheme', 'signature', 'signaturesource']);
+        assert.equal(approval.creatorId, vectors.creatorId);
+        // the header carries the compact approval: the creator's address and the signature hash
+        assert.equal(approval.keysource, 'location');
+        assert.deepEqual(approval.publickey, [creatorAddress]);
+        assert.equal(approval.scheme, SCHEME_ED25519_MLDSA65);
+        assert.equal(approval.signaturesource, 'hash');
+        assert.equal(approval.signature.length, 1);
+        // the key and the signatures themselves are in the detached part
+        assert.deepEqual(detached.publicKeys, { [creatorAddress]: { keysource: 'key', publickey: KEY.publickey, scheme: SCHEME_ED25519_MLDSA65 } });
+        const entries = detached.signatures[approval.signature[0]];
+        assert.equal(entries.length, 2);
+        assert.equal(signatureHash(entries), approval.signature[0]);
+        assert.notDeepEqual(entries, cases.plain.signature, 'a new signature of the same block differs');
+        assert.deepEqual(resolveEnvelope(approval, detached), { creatorId: vectors.creatorId, keysource: 'key', publickey: KEY.publickey, scheme: SCHEME_ED25519_MLDSA65, signature: entries, signaturesource: 'signature' });
+        assert.equal(verifyCreatorSignature(signed, detached), true);
         assert.equal(computeBlockHash(signed), computeBlockHash(unsigned), 'the creator approval is not part of the hash');
 
         const otherAmount = { ...signed, transactions: [{ ...signed.transactions[0], amount: '6' }, ...signed.transactions.slice(1)] } as Block;
-        assert.equal(verifyCreatorSignature(otherAmount), false);
-        const otherCreator = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, creatorId: 'someone' } } };
-        assert.equal(verifyCreatorSignature(otherCreator), false);
-        const otherKey = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, publickey: createKeyPair(SCHEME_ED25519_MLDSA65).publickey } } };
-        assert.equal(verifyCreatorSignature(otherKey), false);
-        const otherScheme: Block = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, scheme: SCHEME_SECP256K1_MLDSA65 } } };
-        assert.equal(verifyCreatorSignature(otherScheme), false);
-        const noSignature = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, signature: [] } } };
-        assert.equal(verifyCreatorSignature(noSignature), false);
-        const twoSignatures = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, signature: [signed.header.creatorApproval.signature[0], signed.header.creatorApproval.signature[0]] } } };
-        assert.equal(verifyCreatorSignature(twoSignatures), false);
-        const oneEntry = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, signature: [signed.header.creatorApproval.signature[0]] } } };
-        assert.equal(verifyCreatorSignature(oneEntry), false);
-        assert.equal(verifyCreatorSignature(unsigned), false);
-        // an approval whose key or signature is not carried is not resolved: verify throws for it
-        const byLocation = { ...signed, header: { ...signed.header, creatorApproval: { ...signed.header.creatorApproval, keysource: 'location' as const } } };
-        assert.throws(() => verifyCreatorSignature(byLocation), /not resolved/);
+        assert.equal(verifyCreatorSignature(otherAmount, detached), false);
+        const otherCreator = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, creatorId: 'someone' } } };
+        assert.equal(verifyCreatorSignature(otherCreator, detached), false);
+        assert.equal(verifyCreatorSignature(unsigned, detached), false);
+
+        // an approval that does not resolve from the detached part approves nothing
+        const otherPair = createKeyPair(SCHEME_ED25519_MLDSA65);
+        const otherAddress = createUserAddress(otherPair);
+        const otherSigner = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, publickey: [otherAddress] } } };
+        assert.equal(verifyCreatorSignature(otherSigner, detached), false, 'the key of the named address is not supplied');
+        const otherKey = { ...detached, publicKeys: { [creatorAddress]: { keysource: 'key' as const, publickey: otherPair.publickey, scheme: otherPair.scheme } } };
+        assert.equal(verifyCreatorSignature(signed, otherKey), false, 'the supplied key does not give the address');
+        const otherScheme: Block = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, scheme: SCHEME_SECP256K1_MLDSA65 } } };
+        assert.equal(verifyCreatorSignature(otherScheme, detached), false);
+        const noSignature = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, signature: [] } } };
+        assert.equal(verifyCreatorSignature(noSignature, detached), false);
+        const otherHash = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, signature: ['ab'.repeat(32)] } } };
+        assert.equal(verifyCreatorSignature(otherHash, detached), false);
+        const twoEntries = { ...signed, header: { ...signed.header, creatorApproval: { ...approval, signature: [approval.signature[0], approval.signature[0]] } } };
+        assert.equal(verifyCreatorSignature(twoEntries, detached), false);
+        assert.equal(verifyCreatorSignature(signed, { publicKeys: detached.publicKeys, signatures: {} }), false, 'the signatures are not supplied');
+        assert.equal(verifyCreatorSignature(signed, { publicKeys: {}, signatures: detached.signatures }), false, 'the key is not supplied');
+        const oneEntry = { ...detached, signatures: { [approval.signature[0]]: [entries[0]] } };
+        assert.equal(verifyCreatorSignature(signed, oneEntry), false, 'the supplied signatures do not give the hash');
+        // an approval that carries its key and signatures itself is not the form a block carries
+        const full = { ...signed, header: { ...signed.header, creatorApproval: resolveEnvelope(approval, detached) } };
+        assert.equal(verifyCreatorSignature(full, detached), false);
 
         // a block signed by another key pair verifies with that key
-        const other = createKeyPair(SCHEME_ED25519_MLDSA65);
-        const bySomeone = await signBlockAsCreator(unsigned, 'someone', other);
-        assert.deepEqual(bySomeone.header.creatorApproval.publickey, other.publickey);
-        assert.equal(verifyCreatorSignature(bySomeone), true);
+        const bySomeone = await signBlockAsCreator(unsigned, 'someone', otherPair);
+        assert.deepEqual(bySomeone.block.header.creatorApproval.publickey, [otherAddress]);
+        assert.deepEqual(bySomeone.detached.publicKeys[otherAddress].publickey, otherPair.publickey);
+        assert.equal(verifyCreatorSignature(bySomeone.block, bySomeone.detached), true);
+        assert.equal(verifyCreatorSignature(bySomeone.block, detached), false);
+        assert.equal(verifyCreatorSignature(bySomeone.block, mergeDetached(detached, bySomeone.detached)), true, 'one collection for several signers');
 
         // a scheme the protocol version of the header does not accept signs no block and approves none
         for (const scheme of [SCHEME_SECP256K1, SCHEME_ED25519, SCHEME_SECP256K1_MLDSA65] as const) {
@@ -90,20 +119,20 @@ describe('block hash and creator signature', () => {
         // and the accepted scheme signs no block of a version that has no list of schemes
         const otherVersion: Block = { ...unsigned, header: { ...unsigned.header, version: 2 } };
         await assert.rejects(signBlockAsCreator(otherVersion, vectors.creatorId, KEY), /is not accepted by protocol version 2/);
-        assert.equal(verifyCreatorSignature({ ...signed, header: { ...signed.header, version: 2 } }), false);
+        assert.equal(verifyCreatorSignature({ ...signed, header: { ...signed.header, version: 2 } }, detached), false);
         assert.equal(signed.header.version, 1);
 
         // parentHash and the set attestation are under both the hash and the creator signature
         const otherParent = { ...signed, header: { ...signed.header, parentHash: 'ab'.repeat(32) } };
         assert.notEqual(computeBlockHash(otherParent), computeBlockHash(signed));
-        assert.equal(verifyCreatorSignature(otherParent), false);
+        assert.equal(verifyCreatorSignature(otherParent, detached), false);
         const flipped = { ...signed.header.attestation, verdicts: signed.header.attestation.verdicts.map((d, i) => (i === 0 ? { ...d, valid: !d.valid } : d)) };
         const otherVerdict = { ...signed, header: { ...signed.header, attestation: flipped } };
         assert.notEqual(computeBlockHash(otherVerdict), computeBlockHash(signed));
-        assert.equal(verifyCreatorSignature(otherVerdict), false);
+        assert.equal(verifyCreatorSignature(otherVerdict, detached), false);
         const otherAttester = { ...signed, header: { ...signed.header, attestation: { ...signed.header.attestation, signature: ['AA' + signed.header.attestation.signature[0].slice(2)] } } };
         assert.notEqual(computeBlockHash(otherAttester), computeBlockHash(signed));
-        assert.equal(verifyCreatorSignature(otherAttester), false);
+        assert.equal(verifyCreatorSignature(otherAttester, detached), false);
     });
 
     it('encodes little-endian integers as the node does', () => {
