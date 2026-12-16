@@ -10,11 +10,12 @@
  * Signing preimage (serializeForSigning): the deterministic JSON of the transaction without signature and
  * fee, as hex. The fee amount and asset stay on the transaction; the fee recipient is the attester the block
  * header names, so no transaction carries one.
- * txid: Blake2b-256 over chainId || timestamp || payload || JSON(signature) || salt || sequence.
+ * txid: Blake2b-256 over chainId || timestamp || payload || deterministic JSON(signature) || salt || sequence.
  *
  * A signature is the envelope { keysource, publickey, scheme, signature, signaturesource } of a signature scheme,
- * built with its fields in that order: the txid hashes the signature list as written, and a received transaction
- * has its fields in that alphabetical order, so the builder and the receiver compute the same txid.
+ * built with its fields in that order. The txid hashes the deterministic JSON of the signature list, which writes
+ * the fields of every envelope in their sorted order, the order above: the order in which a program holds the
+ * fields of an envelope does not change the txid, so the builder and every receiver compute the same one.
  * A signed transaction carries its envelopes in the compact form (./detached): the publickey entry is the signer's
  * address and the signature entry is the signature hash. The public keys and the signatures themselves are the
  * DetachedSignatures beside it; signTransaction and combineTxWithSigs give both as a TransactionSubmission, which
@@ -157,7 +158,7 @@ export function computeTxId(tx: Transaction): string {
         utf8ToBytes(String(tx.chainId)),
         utf8ToBytes(String(tx.timestamp)),
         utf8ToBytes(txIdPayload(tx)),
-        utf8ToBytes(JSON.stringify(tx.signature)),
+        encodeDeterministicJSON(tx.signature),
         utf8ToBytes(tx.salt),
         utf8ToBytes(String(tx.sequence))
     );

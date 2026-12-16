@@ -1496,6 +1496,33 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.notEqual(W.computeTxId(transferWith(envelopeOf(first))), W.computeTxId(transferWith(envelopeOf(second))), 'the transaction id is of the signed transaction');
         });
 
+        it('the transaction id does not depend on the order in which the fields of an envelope are held', () => {
+            const reorder = (sig: TransactionSignature): TransactionSignature => ({ signaturesource: sig.signaturesource, signature: sig.signature, scheme: sig.scheme, publickey: sig.publickey, keysource: sig.keysource });
+            // a full envelope, as the vectors carry it: the vector's id, whatever the order of the fields
+            const v = hybrid.transfer;
+            const fullReordered: TransferTransaction = { ...v.tx, signature: v.tx.signature.map(reorder) };
+            assert.notDeepEqual(Object.keys(fullReordered.signature[0]), Object.keys(v.tx.signature[0]));
+            assert.equal(W.computeTxId(v.tx), v.txid);
+            assert.equal(W.computeTxId(fullReordered), v.txid);
+            assert.ok(W.validateTransactionSignatures(fullReordered).valid);
+            // a compact envelope, as a transaction carries it
+            const { envelope: compact } = W.detachEnvelope(v.tx.signature[0]);
+            const carried: TransferTransaction = { ...v.tx, signature: [compact] };
+            const carriedReordered: TransferTransaction = { ...v.tx, signature: [reorder(compact)] };
+            assert.equal(W.computeTxId(carriedReordered), W.computeTxId(carried));
+            assert.ok(W.validateCompactSignatures(carriedReordered).valid);
+            // several envelopes: the order of the fields does not count, the order of the envelopes does
+            const call = hybrid.contractCall;
+            const two = [call.tx.signature[0], call.cosignature];
+            const withTwo = { ...call.tx, signature: two };
+            assert.equal(W.computeTxId({ ...call.tx, signature: two.map(reorder) }), W.computeTxId(withTwo));
+            assert.notEqual(W.computeTxId({ ...call.tx, signature: [two[1], two[0]] }), W.computeTxId(withTwo));
+            // the id is taken over the deterministic JSON of the list, which for the vectors is the text they were hashed as
+            for (const tx of [vectors.transfer.tx, vectors.contractCall.tx, hybrid.transfer.tx, hybrid.contractCall.tx]) {
+                assert.equal(W.encodeDeterministicJSON(tx.signature, { asString: true }), JSON.stringify(tx.signature));
+            }
+        });
+
         it('the transaction id is the same before and after the transaction goes through the deterministic JSON', async () => {
             const v = hybrid.transfer.tx;
             const { transaction: tx, detached } = await W.signTransaction(W.buildTransferTx({ from: v.from, to: v.to, amount: v.amount, asset: v.asset, sequence: v.sequence, timestamp: v.timestamp, salt: v.salt }), [account.key]);
