@@ -1657,6 +1657,40 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
                 assert.deepEqual(W.resolveEnvelope(part.envelope, merged), W.resolveEnvelope(part.envelope, part.detached));
             }
             assert.deepEqual(W.mergeDetached(), { publicKeys: {}, signatures: {} });
+            // the same content under an address or a hash is kept once, also when it is another copy of it
+            const copy = JSON.parse(JSON.stringify(detached)) as DetachedSignatures;
+            assert.deepEqual(W.mergeDetached(detached, copy, detached), detached);
+            assert.deepEqual(W.mergeDetached(merged, detached, third.detached), merged);
+            // different content under one address or one hash is refused: none replaces the other
+            const falseKey: DetachedSignatures = { publicKeys: { [account.address]: otherKey }, signatures: {} };
+            assert.throws(() => W.mergeDetached(detached, falseKey), says(`Two different public keys are supplied for ${account.address}`));
+            assert.throws(() => W.mergeDetached(falseKey, detached), says(`Two different public keys are supplied for ${account.address}`));
+            assert.throws(() => W.mergeDetached(detached, { publicKeys: { [account.address]: { ...detached.publicKeys[account.address], scheme: SCHEME_SECP256K1 } }, signatures: {} }), /Two different public keys/);
+            assert.throws(() => W.mergeDetached(detached, { publicKeys: {}, signatures: { [hash]: [...envelope.signature].reverse() } }), says(`Two different lists of signatures are supplied for the signature hash ${hash}`));
+            assert.throws(() => W.mergeDetached(detached, { publicKeys: {}, signatures: { [hash]: [envelope.signature[0]] } }), /Two different lists of signatures/);
+
+            // a collection holds exactly what its envelopes name
+            W.requireExactDetached(detached, [compact]);
+            W.requireExactDetached(merged, [compact, second.envelope, third.envelope]);
+            W.requireExactDetached(merged, [third.envelope, compact, second.envelope, compact]);
+            W.requireExactDetached({ publicKeys: {}, signatures: {} }, []);
+            // an entry no envelope names is refused, although the envelopes would resolve
+            assert.deepEqual(W.resolveEnvelope(compact, merged), envelope);
+            assert.throws(() => W.requireExactDetached(merged, [compact, second.envelope]), says(`A public key is supplied for ${other.address}, which no signature envelope names`));
+            assert.throws(() => W.requireExactDetached(merged, [compact, third.envelope]), says(`Signatures are supplied for the signature hash ${second.envelope.signature[0]}, which no signature envelope names`));
+            const surplusKey: DetachedSignatures = { publicKeys: { ...detached.publicKeys, [other.address]: otherKey }, signatures: detached.signatures };
+            assert.throws(() => W.requireExactDetached(surplusKey, [compact]), /A public key is supplied for .*, which no signature envelope names/);
+            // an entry an envelope names and the collection does not hold
+            assert.throws(() => W.requireExactDetached({ publicKeys: {}, signatures: detached.signatures }, [compact]), says(`The public key of ${account.address} is not supplied`));
+            assert.throws(() => W.requireExactDetached({ publicKeys: detached.publicKeys, signatures: {} }, [compact]), says(`The signatures of the signature hash ${hash} are not supplied`));
+            assert.throws(() => W.requireExactDetached(detached, [envelope]), /is not compact/);
+            assert.throws(() => W.requireExactDetached({ publicKeys: detached.publicKeys } as unknown as DetachedSignatures, [compact]), /has no public keys or no signatures/);
+            // what signTransaction and combineTxWithSigs give is exact
+            const signedTx = await W.signTransaction(W.buildTransferTx({ from: account.address, to: other.address, amount: '1', asset: AssetId.SBRIT, sequence: 1 }), [account.key]);
+            W.requireExactDetached(signedTx.detached, signedTx.transaction.signature);
+            const call = hybrid.contractCall;
+            const combined = W.combineTxWithSigs({ ...call.tx, signature: [] }, [call.tx.signature[0], call.cosignature]);
+            W.requireExactDetached(combined.detached, combined.transaction.signature);
             // signDetached: sign and the compact form in one call
             const oneCall = await W.signDetached(dataHex, account.key);
             assert.deepEqual(Object.keys(oneCall.envelope), fields);

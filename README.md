@@ -117,7 +117,13 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
   `{ envelope, detached }` in one call, for an envelope that is not a transaction's: a set attestation. `detachEnvelope(envelope)`
   turns any full envelope, as `sign` gives it, into `{ envelope, detached }`; it keeps the envelope's other
   fields, so it serves a set attestation and a creator approval too. `mergeDetached(...parts)` makes one
-  collection of several, for a block from its header and its transactions.
+  collection of several, for a block from its header and its transactions: the same content under an address or
+  a hash is kept once, and two different contents under one address or one hash are refused, never replaced.
+- **A collection holds exactly what its envelopes name.** Resolving reads the entries an envelope names and no
+  other, so a collection with an entry beyond them would still resolve. `requireExactDetached(detached, envelopes)`
+  refuses it: it throws unless the collection holds a key for the address and a list for the hash of every
+  envelope, and nothing else. The envelopes are those of one transaction for a submission, of every transaction
+  for a set, and of every transaction and the two header envelopes for a block.
 - **Checking the compact form.** `resolveEnvelope(envelope, detached)` gives the full envelope and throws, with
   the reason, when the key or the signatures are not supplied, the key does not give the address the envelope
   names or the entries do not give the hash it names. `resolveTransaction(tx, detached)` applies the rules of
@@ -372,7 +378,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `base58` | Base58 and Base58Check with one or two version bytes |
 | `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), a contract address with the chain id of the registered network, validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
 | `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`; for `ed25519`, by SLIP-0010: `m/44'/19640701'/<account>'/0'/<index>'`, hardened at every level; for `ed25519+ml-dsa-65`: the Ed25519 key as for `ed25519`, and the seed of the ML-DSA-65 key from `m/44'/19640701'/<account>'/1'/<index>'`). `findWalletAccount` and `findWalletAddress`: the key pair, or the public key, of an address of the wallet |
-| `detached` | the compact form of a signature envelope: `createSignatureBytes`, `readSignatureBytes`, `signatureHash`, `signDetached`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached` |
+| `detached` | the compact form of a signature envelope: `createSignatureBytes`, `readSignatureBytes`, `signatureHash`, `signDetached`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached`, `requireExactDetached` |
 | `signing` | signing and verifying through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; the registration of the program, `configureNetwork(network, chainId?)`, `configuredNetwork` and `configuredChainId`, whose protocol version `sign` and `verify` apply; every signature is made with the context string `streembit`, which a scheme without a context ignores |
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |

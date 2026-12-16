@@ -18,6 +18,10 @@
  * resolveEnvelope puts the two together again and checks that they belong together: the key gives the address the
  * envelope names and the entries give the hash it names. Both keep every other field of the envelope and the order
  * of its fields, so they serve a transaction's envelope, a set attestation and a creator approval alike.
+ *
+ * A detached collection holds exactly what its envelopes name. resolveEnvelope reads the entries an envelope names
+ * and no other, so a collection with an entry beyond them would still resolve: requireExactDetached refuses such a
+ * collection, and mergeDetached refuses two different contents under one address or one hash.
  */
 
 import type { DetachedSignatures, SignatureEnvelope, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
@@ -133,16 +137,84 @@ export function resolveEnvelope<T extends SignatureEnvelope>(envelope: T, detach
     return { ...envelope, keysource: 'key', publickey: [...key.publickey], signature: [...entries], signaturesource: 'signature' };
 }
 
-/** One detached collection of several: the public keys by address and the signature entries by hash of all of them, each once. */
+/** True when the two lists hold the same strings in the same order */
+function sameEntries(a: unknown, b: unknown): boolean {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((entry, index) => entry === b[index]);
+}
+
+/**
+ * One detached collection of several: the public keys by address and the signature entries by hash of all of them,
+ * each once. An address or a hash that several parts hold with the same content is kept once. Throws, naming the
+ * address or the hash, when two parts hold different content under it: one key gives an address and one list of
+ * entries gives a hash, so two different contents are never both right, and none replaces the other here.
+ */
 export function mergeDetached(...parts: DetachedSignatures[]): DetachedSignatures {
     const merged: DetachedSignatures = { publicKeys: {}, signatures: {} };
     for (const part of parts) {
         for (const address of Object.keys(part.publicKeys)) {
-            merged.publicKeys[address] = part.publicKeys[address];
+            const key = part.publicKeys[address];
+            if (!Object.hasOwn(merged.publicKeys, address)) {
+                merged.publicKeys[address] = key;
+                continue;
+            }
+            const held = merged.publicKeys[address];
+            if (!key || !held || held.keysource !== key.keysource || held.scheme !== key.scheme || !sameEntries(held.publickey, key.publickey)) {
+                throw new Error(`Two different public keys are supplied for ${address}`);
+            }
         }
         for (const hash of Object.keys(part.signatures)) {
-            merged.signatures[hash] = part.signatures[hash];
+            const entries = part.signatures[hash];
+            if (!Object.hasOwn(merged.signatures, hash)) {
+                merged.signatures[hash] = entries;
+                continue;
+            }
+            if (!sameEntries(merged.signatures[hash], entries)) {
+                throw new Error(`Two different lists of signatures are supplied for the signature hash ${hash}`);
+            }
         }
     }
     return merged;
+}
+
+/**
+ * Checks that a detached collection holds exactly what the compact envelopes name: a public key for the address of
+ * every envelope and a list of signatures for the hash of every envelope, and no key and no list beyond them. The
+ * envelopes are all those the collection travels with: of one transaction for a submission, of every transaction
+ * for a set, and of every transaction and the two header envelopes for a block. Throws, naming the address or the
+ * hash, for an envelope that is not compact, for a key or a list that is not supplied, and for one that no envelope
+ * names. It does not check that a key gives its address or a list its hash: that is resolveEnvelope.
+ */
+export function requireExactDetached(detached: DetachedSignatures, envelopes: SignatureEnvelope[]): void {
+    if (!detached || !detached.publicKeys || typeof detached.publicKeys !== 'object' || !detached.signatures || typeof detached.signatures !== 'object') {
+        throw new Error('The detached part has no public keys or no signatures');
+    }
+    const addresses = new Set<string>();
+    const hashes = new Set<string>();
+    for (const envelope of envelopes) {
+        if (!envelope || envelope.keysource !== 'location' || envelope.signaturesource !== 'hash' || !isEntries(envelope.publickey) || envelope.publickey.length !== 1 || !isEntries(envelope.signature) || envelope.signature.length !== 1) {
+            throw new Error('The signature envelope is not compact: it has not one address and one signature hash');
+        }
+        addresses.add(envelope.publickey[0]);
+        hashes.add(envelope.signature[0]);
+    }
+    for (const address of addresses) {
+        if (!Object.hasOwn(detached.publicKeys, address)) {
+            throw new Error(`The public key of ${address} is not supplied`);
+        }
+    }
+    for (const hash of hashes) {
+        if (!Object.hasOwn(detached.signatures, hash)) {
+            throw new Error(`The signatures of the signature hash ${hash} are not supplied`);
+        }
+    }
+    for (const address of Object.keys(detached.publicKeys)) {
+        if (!addresses.has(address)) {
+            throw new Error(`A public key is supplied for ${address}, which no signature envelope names`);
+        }
+    }
+    for (const hash of Object.keys(detached.signatures)) {
+        if (!hashes.has(hash)) {
+            throw new Error(`Signatures are supplied for the signature hash ${hash}, which no signature envelope names`);
+        }
+    }
 }
