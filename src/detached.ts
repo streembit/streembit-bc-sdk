@@ -8,19 +8,23 @@
  * signature hash. Nothing here reads a stored key: whoever sends a compact envelope sends its key and signatures
  * with it.
  *
- * Signature hash: Blake2b-256 over the deterministic JSON of the signature entries, as 64 lower-case hex
- * characters. The hashed bytes are the bytes the node keeps under NSkey.signature(hash).
+ * Signature bytes: the deterministic JSON of the signature entries. They are the bytes a node keeps under
+ * NSkey.signature(hash); createSignatureBytes writes them and readSignatureBytes reads them back, and nothing else
+ * names their encoding. Signature hash: Blake2b-256 over the signature bytes, as 64 lower-case hex characters, so
+ * the stored value and the hash come from the same bytes.
  *
- * detachEnvelope turns the full envelope a signature is made as into the compact one and its detached part;
+ * signDetached signs and gives the compact envelope with its detached part in one call, for an envelope that is not
+ * a transaction's: a set attestation. detachEnvelope turns a full envelope into the compact one and its detached part;
  * resolveEnvelope puts the two together again and checks that they belong together: the key gives the address the
  * envelope names and the entries give the hash it names. Both keep every other field of the envelope and the order
  * of its fields, so they serve a transaction's envelope, a set attestation and a creator approval alike.
  */
 
-import type { DetachedSignatures, SignatureEnvelope, SignerPublicKey } from 'streembit-bc-types';
-import { encodeDeterministicJSON, bytesToHex } from './encoding';
+import type { DetachedSignatures, SignatureEnvelope, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
+import { encodeDeterministicJSON, decodeDeterministicJSON, bytesToHex } from './encoding';
 import { blake2b256 } from './hashing';
 import { createUserAddress } from './address';
+import { sign } from './signing';
 
 /** A compact envelope with the public key and the signatures it stands for */
 export interface DetachedEnvelope<T extends SignatureEnvelope = SignatureEnvelope> {
@@ -33,9 +37,28 @@ function isEntries(value: unknown): value is string[] {
     return Array.isArray(value) && value.length > 0 && value.every(entry => typeof entry === 'string' && entry.length > 0);
 }
 
-/** The signature hash of the signature entries of an envelope: Blake2b-256 of their deterministic JSON. 64 hex chars. */
+/** The signature bytes of the signature entries of an envelope: their deterministic JSON, the value a node keeps under NSkey.signature(hash). */
+export function createSignatureBytes(entries: string[]): Uint8Array {
+    return encodeDeterministicJSON(entries);
+}
+
+/** The signature entries of signature bytes, as createSignatureBytes wrote them. Throws for bytes that are not a list of one or more non-empty strings. */
+export function readSignatureBytes(bytes: Uint8Array): string[] {
+    let entries: unknown;
+    try {
+        entries = decodeDeterministicJSON<unknown>(bytes);
+    } catch {
+        throw new Error('The signature bytes are not a list of signature entries');
+    }
+    if (!isEntries(entries)) {
+        throw new Error('The signature bytes are not a list of signature entries');
+    }
+    return entries;
+}
+
+/** The signature hash of the signature entries of an envelope: Blake2b-256 of their signature bytes. 64 hex chars. */
 export function signatureHash(entries: string[]): string {
-    return bytesToHex(blake2b256(encodeDeterministicJSON(entries)));
+    return bytesToHex(blake2b256(createSignatureBytes(entries)));
 }
 
 /**
@@ -58,6 +81,15 @@ export function detachEnvelope<T extends SignatureEnvelope>(envelope: T): Detach
         envelope: { ...envelope, keysource: 'location', publickey: [address], signature: [hash], signaturesource: 'hash' },
         detached: { publicKeys: { [address]: key }, signatures: { [hash]: entries } }
     };
+}
+
+/**
+ * Signs the data (hex) with the key pair, as sign does, and gives the compact envelope with the detached part that
+ * holds the public key and the signatures. Throws while no network is stated, and for a scheme the protocol version
+ * of the stated network does not accept.
+ */
+export async function signDetached(dataHex: string, key: TxSignParam): Promise<DetachedEnvelope> {
+    return detachEnvelope(await sign(dataHex, key));
 }
 
 /**

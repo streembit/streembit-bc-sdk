@@ -104,10 +104,17 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
   signer address, the signature entries by signature hash. Whoever sends a compact envelope sends its key and
   signatures with it; nothing is read from a stored key. The transaction id, the signing preimage and the block
   hash are those of the compact form.
-- **Signature hash.** `signatureHash(entries)` is Blake2b-256 over the deterministic JSON of the signature
-  entries, 64 lower-case hex characters; the hashed bytes are what a node keeps under `NSkey.signature(hash)`.
+- **Signature bytes and signature hash.** `createSignatureBytes(entries)` gives the deterministic JSON of the
+  signature entries: the bytes a node keeps under `NSkey.signature(hash)`. `readSignatureBytes(bytes)` reads
+  them back into the entries and throws for bytes that are not such a list. `signatureHash(entries)` is
+  Blake2b-256 over those bytes, 64 lower-case hex characters, so the stored value and the hash come from the
+  same bytes and no caller names their encoding.
 - **Making the compact form.** `signTransaction` and `combineTxWithSigs` give a `TransactionSubmission`,
-  `{ transaction, detached }`, and `signBlockAsCreator` gives `{ block, detached }`. `detachEnvelope(envelope)`
+  `{ transaction, detached }`, and `signBlockAsCreator` gives `{ block, detached }`. `signTransaction` is the
+  one way a transaction is signed, by a wallet and by the node alike: it refuses when no signer controls
+  `tx.from`, for every type but the mint (`TxType.SBRIT_MINT`), whose `from` is the system mint address and
+  which the Accountable Node's key signs. `signDetached(dataHex, key)` signs as `sign` does and gives
+  `{ envelope, detached }` in one call, for an envelope that is not a transaction's: a set attestation. `detachEnvelope(envelope)`
   turns any full envelope, as `sign` gives it, into `{ envelope, detached }`; it keeps the envelope's other
   fields, so it serves a set attestation and a creator approval too. `mergeDetached(...parts)` makes one
   collection of several, for a block from its header and its transactions.
@@ -365,7 +372,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `base58` | Base58 and Base58Check with one or two version bytes |
 | `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), a contract address with the chain id of the registered network, validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
 | `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`; for `ed25519`, by SLIP-0010: `m/44'/19640701'/<account>'/0'/<index>'`, hardened at every level; for `ed25519+ml-dsa-65`: the Ed25519 key as for `ed25519`, and the seed of the ML-DSA-65 key from `m/44'/19640701'/<account>'/1'/<index>'`). `findWalletAccount` and `findWalletAddress`: the key pair, or the public key, of an address of the wallet |
-| `detached` | the compact form of a signature envelope: `signatureHash`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached` |
+| `detached` | the compact form of a signature envelope: `createSignatureBytes`, `readSignatureBytes`, `signatureHash`, `signDetached`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached` |
 | `signing` | signing and verifying through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; the registration of the program, `configureNetwork(network, chainId?)`, `configuredNetwork` and `configuredChainId`, whose protocol version `sign` and `verify` apply; every signature is made with the context string `streembit`, which a scheme without a context ignores |
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |

@@ -302,14 +302,16 @@ function compactSignatures(signatures: TransactionSignature[]): { signature: Tra
 
 /**
  * Sign the transaction with the signers: sets tx.signature to the compact envelopes and gives the transaction with
- * the public keys and signatures of its signers, the submission a client sends. As the node's creators, refuses
- * when no signer controls tx.from.
+ * the public keys and signatures of its signers, the submission a client sends. It is the one way a transaction is
+ * signed, by a wallet and by the node alike. Refuses when no signer controls tx.from, the rule the node's validators
+ * apply: for every type but the mint (TxType.SBRIT_MINT), whose from is the system mint address, which no key
+ * controls; a mint is signed by the Accountable Node's key, and the node checks that key.
  */
 export async function signTransaction<T extends Transaction>(tx: T, signers: TxSignParam[]): Promise<TransactionSubmission & { transaction: T }> {
     if (signers.length === 0) {
         throw new Error('At least one signer is required');
     }
-    if (!signers.some(signer => publicKeyOwnsAddress(tx.from, signer))) {
+    if (tx.type !== TxType.SBRIT_MINT && !signers.some(signer => publicKeyOwnsAddress(tx.from, signer))) {
         throw new Error(signers.length === 1 ? 'Signer does not control the from address' : `None of the ${signers.length} signers control the from address: ${tx.from}`);
     }
     const compact = compactSignatures(await getTxSignatures(tx, signers));

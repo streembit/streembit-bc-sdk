@@ -45,8 +45,8 @@ import * as blake from 'blakejs';
 import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streembit-bc-crypto';
 import { ed25519 as nobleEd25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION } from 'streembit-bc-types';
-import type { Transaction, TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName, DetachedSignatures } from 'streembit-bc-types';
+import { TxType, SYSTEM_MINT_ADDRESS, MintReward, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION } from 'streembit-bc-types';
+import type { Transaction, MintTx, TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName, DetachedSignatures } from 'streembit-bc-types';
 
 import * as W from '../src';
 import { isSchemeAccepted } from '../src/versioned';
@@ -879,6 +879,31 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.equal(detached.length, 1, 'detached co-signing stays unchecked');
         });
 
+        it('signTransaction signs a mint, whose from no key controls, the same way as every other transaction', async () => {
+            const node = hybrid.accounts[1];
+            const mint: MintTx = {
+                version: CHAIN_VERSION.V1, chainId: W.configuredChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS,
+                amount: '0', asset: AssetId.SBRIT, sequence: 0, timestamp: 1760000000000, salt: 'ab'.repeat(16), fee: null,
+                policyVersion: 1, epochId: 1, issuedTotal: '10', allocations: [{ address: hybrid.accounts[0].address, amount: '10', reason: MintReward.CREATOR }], signature: []
+            };
+            assert.ok(!W.publicKeyOwnsAddress(mint.from, node.key));
+            const submission = await W.signTransaction(mint, [node.key]);
+            assert.equal(submission.transaction, mint);
+            assert.equal(mint.signature.length, 1);
+            assert.deepEqual(mint.signature[0].publickey, [node.address], 'the compact envelope names the signer, not from');
+            assert.equal(mint.signature[0].keysource, 'location');
+            assert.equal(mint.signature[0].signaturesource, 'hash');
+            assert.deepEqual(Object.keys(submission.detached.publicKeys), [node.address]);
+            assert.ok(W.validateCompactSignatures(mint).valid);
+            assert.ok(W.validateTransactionSignatures(resolved(submission)).valid);
+            assert.ok(!W.validateTransactionAddressOwnership(resolved(submission)), 'no key controls the system mint address');
+            assert.match(W.computeTxId(mint), /^[0-9a-f]{64}$/);
+            await assert.rejects(W.signTransaction({ ...mint, signature: [] }, []), /At least one signer/);
+            // every other type is still refused when no signer controls from
+            const v = hybrid.transfer.tx;
+            await assert.rejects(W.signTransaction(W.buildTransferTx({ from: v.from, to: v.to, amount: '1', asset: AssetId.SBRIT, sequence: 1 }), [node.key]), /^Error: Signer does not control the from address$/);
+        });
+
         it('validates amounts with the node decimal rule', () => {
             assert.ok(W.validateAmount('0.00000001'));
             assert.ok(W.validateAmount('100'));
@@ -1559,6 +1584,15 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.match(hash, /^[0-9a-f]{64}$/);
             // Blake2b-256 over the deterministic JSON of the entries: the bytes a node keeps under the hash
             assert.equal(hash, blake2b256(W.encodeDeterministicJSON(envelope.signature)).toString('hex'));
+            // the signature bytes: what a node stores under the hash, written and read back here and hashed as they are
+            const stored = W.createSignatureBytes(envelope.signature);
+            assert.deepEqual(Buffer.from(stored), Buffer.from(W.encodeDeterministicJSON(envelope.signature)));
+            assert.equal(blake2b256(stored).toString('hex'), hash);
+            assert.deepEqual(W.readSignatureBytes(stored), envelope.signature);
+            assert.equal(W.signatureHash(W.readSignatureBytes(stored)), hash);
+            for (const text of ['', 'x', '{}', '[]', '[""]', '[1]', '["AA",2]', '"AA"', 'null']) {
+                assert.throws(() => W.readSignatureBytes(Buffer.from(text, 'utf8')), says('The signature bytes are not a list of signature entries'), text);
+            }
             assert.equal(W.encodeDeterministicJSON(envelope.signature, { asString: true }), JSON.stringify(envelope.signature));
             const { envelope: compact, detached } = W.detachEnvelope(envelope);
             assert.deepEqual(compact, { keysource: 'location', publickey: [account.address], scheme: SCHEME_ED25519_MLDSA65, signature: [hash], signaturesource: 'hash' });
@@ -1596,6 +1630,14 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
                 assert.deepEqual(W.resolveEnvelope(part.envelope, merged), W.resolveEnvelope(part.envelope, part.detached));
             }
             assert.deepEqual(W.mergeDetached(), { publicKeys: {}, signatures: {} });
+            // signDetached: sign and the compact form in one call
+            const oneCall = await W.signDetached(dataHex, account.key);
+            assert.deepEqual(Object.keys(oneCall.envelope), fields);
+            assert.deepEqual({ ...oneCall.envelope, signature: undefined }, { ...compact, signature: undefined });
+            assert.deepEqual(oneCall.detached.publicKeys, detached.publicKeys);
+            assert.ok(W.verify(dataHex, W.resolveEnvelope(oneCall.envelope, oneCall.detached)));
+            assert.throws(() => W.verify(dataHex, oneCall.envelope), /not resolved/);
+            await assert.rejects(W.signDetached(dataHex, W.createKeyPair(SCHEME_SECP256K1)), says(notAccepted(SCHEME_SECP256K1)));
         });
 
         it('a transaction with compact envelopes: validateCompactSignatures and resolveTransaction', async () => {
