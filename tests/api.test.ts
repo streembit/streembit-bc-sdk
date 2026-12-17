@@ -8,11 +8,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
-import { CHAIN_ID, SCHEME_ED25519, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { CHAIN_ID, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { NetworkName, SignerPublicKey, SignatureEnvelope, SignatureScheme, TransactionSubmission } from 'streembit-bc-types';
 
 import * as api from '../src/api';
-import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT, configureNetwork, buildContractCallTx, encodeDeterministicJSON } from '../src';
+import { hexToBytes, deriveAddressOnly, ADDRESS_GAP_LIMIT, configureNetwork, buildContractCallTx, encodeDeterministicJSON, createKeyPair, createUserAddress, signTransaction, getTxSignatures, combineTxWithSigs, computeTxId } from '../src';
 import type { WalletMetadata } from '../src';
 
 // The network of this program, registered once: the first chain of devnet. The mirrors of these tests serve it.
@@ -363,6 +363,190 @@ describe('Transaction lookup from the read mirror', () => {
         assert.deepEqual(mirrorHits, [`GET /api/v1/transactions/${FOUND}`]);
         api.configureReadApi('');
         await assert.rejects(api.fetchTransaction(FOUND), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
+        assert.deepEqual(nodeHits, []);
+    });
+});
+
+describe('Public keys and signatures from the read mirror', () => {
+    let mirror: Server;
+    let node: Server;
+    let mirrorUrl = '';
+    const mirrorHits: string[] = [];
+    const nodeHits: string[] = [];
+    /** What the mirror answers, by path; any other path is the mirror's unknown route */
+    let answers: Record<string, { status: number; body: unknown }> = {};
+
+    // Two signers of the scheme protocol version 1 accepts, and a contract call both signed: the mirror's answer for it is built from the submission
+    const first = createKeyPair(SCHEME_ED25519_MLDSA65);
+    const second = createKeyPair(SCHEME_ED25519_MLDSA65);
+    const sender = createUserAddress(first);
+    const callOf = (amount: string) => buildContractCallTx({ from: sender, to: CONTRACT, method: 'approve', data: { id: 1 }, codeHash: 'ab', sandboxHash: 'cd', amount, sequence: 1, timestamp: 1762077600000, salt: '00'.repeat(16) });
+    const UNKNOWN = '0'.repeat(64);
+
+    type Signer = { address: string; publicKey: SignerPublicKey; signatureHash: string; signature: string[] };
+    type Answer = { txid: string; blockCount: number; position: number; transaction: Record<string, unknown>; signers: Signer[] };
+
+    /** The answer of the mirror's signatures route for a submission: the transaction as it is carried, and its signers in the order of its signature list */
+    function answerOf(submission: TransactionSubmission): Answer {
+        const tx = submission.transaction;
+        const signers = tx.signature.map(envelope => ({ address: envelope.publickey[0], publicKey: submission.detached.publicKeys[envelope.publickey[0]], signatureHash: envelope.signature[0], signature: submission.detached.signatures[envelope.signature[0]] }));
+        return { txid: computeTxId(tx), blockCount: 40, position: 2, transaction: tx as unknown as Record<string, unknown>, signers };
+    }
+
+    let answer: Answer;
+    const keyPath = (address: string): string => `/api/v1/accounts/${address}/publickey`;
+    const signaturePath = (hash: string): string => `/api/v1/signatures/${hash}`;
+    const signersPath = (txid: string): string => `/api/v1/transactions/${txid}/signatures`;
+    const refusedWith = (text: RegExp) => (err: unknown): boolean => err instanceof api.ApiError && err.code === '' && text.test(err.message);
+
+    async function listen(server: Server): Promise<string> {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('server has no port');
+        return `http://127.0.0.1:${address.port}`;
+    }
+
+    before(async () => {
+        answer = answerOf(await signTransaction(callOf('0'), [first, second]));
+        mirror = createServer((req, res) => {
+            mirrorHits.push(`${req.method} ${req.url}`);
+            const found = answers[req.url || ''] ?? { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: `Route GET ${req.url} not found` } };
+            res.writeHead(found.status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(found.body));
+        });
+        node = createServer((req, res) => {
+            nodeHits.push(`${req.method} ${req.url}`);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'ERR_INTERNAL', message: 'the node must not be asked' }));
+        });
+        mirrorUrl = await listen(mirror);
+        api.configureApi(await listen(node));
+    });
+
+    after(async () => {
+        api.configureReadApi('');
+        await new Promise<void>(resolve => mirror.close(() => resolve()));
+        await new Promise<void>(resolve => node.close(() => resolve()));
+    });
+
+    it('reads the public key of an address, null while the mirror does not have it, and refuses a key that does not give the address', async () => {
+        api.configureReadApi(mirrorUrl);
+        const { address, publicKey } = answer.signers[0];
+        const other = answer.signers[1];
+        answers = { [keyPath(address)]: { status: 200, body: { address, publicKey, blockCount: 7 } } };
+        mirrorHits.length = 0;
+        assert.deepEqual(await api.fetchPublicKey(address), { address, publicKey, blockCount: 7 });
+        assert.deepEqual(mirrorHits, [`GET ${keyPath(address)}`]);
+        // the mirror does not have the key: its 404 with the height it is at
+        answers = { [keyPath(address)]: { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: `Public key of ${address} not found at height 42`, details: { address, height: 42 } } } };
+        assert.equal(await api.fetchPublicKey(address), null);
+        // an unknown route and an invalid address are failures, not an absent key
+        answers = {};
+        await assert.rejects(api.fetchPublicKey(address), (err: unknown) => err instanceof api.ApiError && err.status === 404);
+        answers = { [keyPath('bad')]: { status: 400, body: { error: 'ERR_INVALID_ADDRESS', message: 'Invalid address: bad', details: { field: 'address' } } } };
+        await assert.rejects(api.fetchPublicKey('bad'), (err: unknown) => err instanceof api.ApiError && err.status === 400 && err.code === 'ERR_INVALID_ADDRESS');
+        // what the mirror answers is checked: the address asked, a key itself, and a key that gives the address
+        const refused = async (body: unknown, text: RegExp): Promise<void> => {
+            answers = { [keyPath(address)]: { status: 200, body } };
+            await assert.rejects(api.fetchPublicKey(address), refusedWith(text), String(text));
+        };
+        await refused({ address: other.address, publicKey: other.publicKey, blockCount: 7 }, /was asked/);
+        await refused({ address, publicKey: other.publicKey, blockCount: 7 }, /does not give the address/);
+        await refused({ address, publicKey: { ...publicKey, keysource: 'location', publickey: [address] }, blockCount: 7 }, /not a well-formed key/);
+        await refused({ address, publicKey: { ...publicKey, scheme: SCHEME_ED25519 }, blockCount: 7 }, /not a well-formed key/);
+        await refused({ address, blockCount: 7 }, /no "publicKey" object/);
+        await refused({ address, publicKey }, /"blockCount"/);
+        assert.match(await api.fetchPublicKey(address).then(() => '', (err: Error) => err.message), /^The read API at http/);
+    });
+
+    it('reads the signatures of a signature hash, null while the mirror does not have them, and refuses a list that does not give the hash', async () => {
+        api.configureReadApi(mirrorUrl);
+        const { signatureHash: hash, signature } = answer.signers[0];
+        answers = { [signaturePath(hash)]: { status: 200, body: { hash, signature, blockCount: 9 } } };
+        mirrorHits.length = 0;
+        assert.deepEqual(await api.fetchSignature(hash), { hash, signature, blockCount: 9 });
+        assert.deepEqual(mirrorHits, [`GET ${signaturePath(hash)}`]);
+        answers = { [signaturePath(hash)]: { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: 'not found at height 42', details: { hash, height: 42 } } } };
+        assert.equal(await api.fetchSignature(hash), null);
+        answers = {};
+        await assert.rejects(api.fetchSignature(hash), (err: unknown) => err instanceof api.ApiError && err.status === 404);
+        answers = { [signaturePath('short')]: { status: 400, body: { error: 'ERR_INVALID_JSON', message: 'Invalid signature hash: short', details: { field: 'hash' } } } };
+        await assert.rejects(api.fetchSignature('short'), (err: unknown) => err instanceof api.ApiError && err.status === 400 && err.code === 'ERR_INVALID_JSON');
+        const refused = async (body: unknown, text: RegExp): Promise<void> => {
+            answers = { [signaturePath(hash)]: { status: 200, body } };
+            await assert.rejects(api.fetchSignature(hash), refusedWith(text), String(text));
+        };
+        await refused({ hash: answer.signers[1].signatureHash, signature: answer.signers[1].signature, blockCount: 9 }, /was asked/);
+        await refused({ hash, signature: answer.signers[1].signature, blockCount: 9 }, /do not give the signature hash/);
+        await refused({ hash, signature: [...signature].reverse(), blockCount: 9 }, /do not give the signature hash/);
+        await refused({ hash, blockCount: 9 }, /no "signature" list/);
+        await refused({ hash, signature }, /"blockCount"/);
+    });
+
+    it('reads a transaction with its signers in one request, and null while the mirror does not have it', async () => {
+        api.configureReadApi(mirrorUrl);
+        assert.equal(answer.signers.length, 2);
+        answers = { [signersPath(answer.txid)]: { status: 200, body: answer } };
+        mirrorHits.length = 0;
+        nodeHits.length = 0;
+        assert.deepEqual(await api.fetchTransactionSignatures(answer.txid), JSON.parse(JSON.stringify(answer)));
+        assert.deepEqual(mirrorHits, [`GET ${signersPath(answer.txid)}`]);
+        answers = { [signersPath(UNKNOWN)]: { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: `Transaction ${UNKNOWN} not found at height 42`, details: { txid: UNKNOWN, height: 42 } } } };
+        assert.equal(await api.fetchTransactionSignatures(UNKNOWN), null);
+        answers = {};
+        await assert.rejects(api.fetchTransactionSignatures(answer.txid), (err: unknown) => err instanceof api.ApiError && err.status === 404);
+        answers = { [signersPath('short')]: { status: 400, body: { error: 'ERR_INVALID_TRANSACTION', message: 'Invalid transaction id: short', details: { field: 'txid' } } } };
+        await assert.rejects(api.fetchTransactionSignatures('short'), (err: unknown) => err instanceof api.ApiError && err.status === 400 && err.code === 'ERR_INVALID_TRANSACTION');
+        assert.deepEqual(nodeHits, []);
+    });
+
+    it('refuses an answer whose transaction, signers, keys or signatures are not those of the transaction id asked', async () => {
+        api.configureReadApi(mirrorUrl);
+        const [a, b] = answer.signers;
+        const refused = async (body: unknown, text: RegExp): Promise<void> => {
+            answers = { [signersPath(answer.txid)]: { status: 200, body } };
+            await assert.rejects(api.fetchTransactionSignatures(answer.txid), refusedWith(text), String(text));
+        };
+        await refused({ ...answer, txid: UNKNOWN }, /was asked/);
+        await refused({ ...answer, transaction: undefined }, /no "transaction" object/);
+        await refused({ ...answer, signers: undefined }, /no "signers" list/);
+        // a transaction that is not the one of the id: a changed field, and a changed envelope
+        await refused({ ...answer, transaction: { ...answer.transaction, amount: '5' } }, /whose id is [0-9a-f]{64}, not/);
+        await refused({ ...answer, transaction: { ...answer.transaction, signature: [(answer.transaction.signature as unknown[])[0]] }, signers: [a] }, /whose id is [0-9a-f]{64}, not/);
+        // the signers are those of the signature list: one per envelope, in its order
+        await refused({ ...answer, signers: [a] }, /holds 1 signers for the 2 signatures/);
+        await refused({ ...answer, signers: [a, b, b] }, /holds 3 signers for the 2 signatures/);
+        await refused({ ...answer, signers: [b, a] }, /signer 0 that is not the signer of signature 0/);
+        await refused({ ...answer, signers: [a, 'junk'] }, /signer that is not an object/);
+        await refused({ ...answer, signers: [a, { ...b, signatureHash: a.signatureHash }] }, /signer 1 that is not the signer of signature 1/);
+        // every key gives its address and every list its hash
+        await refused({ ...answer, signers: [{ ...a, publicKey: b.publicKey }, b] }, /does not give the address/);
+        await refused({ ...answer, signers: [a, { ...b, signature: a.signature }] }, /do not give the signature hash/);
+        await refused({ ...answer, signers: [a, { ...b, publicKey: undefined }] }, /no "publicKey" object/);
+        await refused({ ...answer, blockCount: undefined }, /"blockCount"/);
+        await refused({ ...answer, position: undefined }, /"position"/);
+    });
+
+    it('refuses a transaction whose signatures do not verify, although its id, keys and hashes fit', async () => {
+        api.configureReadApi(mirrorUrl);
+        // the signatures of another transaction, put into this one: every hash and the id fit, no signature verifies
+        const forged = answerOf(combineTxWithSigs(callOf('0'), await getTxSignatures(callOf('7'), [first, second])));
+        answers = { [signersPath(forged.txid)]: { status: 200, body: forged } };
+        await assert.rejects(api.fetchTransactionSignatures(forged.txid), refusedWith(/does not verify: Signature 0: Invalid signature/));
+        // a transaction without a signature
+        const unsigned = { ...answerOf({ transaction: callOf('0'), detached: { publicKeys: {}, signatures: {} } }) };
+        answers = { [signersPath(unsigned.txid)]: { status: 200, body: unsigned } };
+        await assert.rejects(api.fetchTransactionSignatures(unsigned.txid), refusedWith(/does not verify: Signature array cannot be empty/));
+    });
+
+    it('never asks the node: without a read address the three reads are refused', async () => {
+        api.configureReadApi('');
+        mirrorHits.length = 0;
+        nodeHits.length = 0;
+        await assert.rejects(api.fetchPublicKey(sender), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
+        await assert.rejects(api.fetchSignature(answer.signers[0].signatureHash), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
+        await assert.rejects(api.fetchTransactionSignatures(answer.txid), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
+        assert.deepEqual(mirrorHits, []);
         assert.deepEqual(nodeHits, []);
     });
 });

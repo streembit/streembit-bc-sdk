@@ -303,7 +303,7 @@ The API client calls two addresses, and both are required:
 
 | Address | Set by | Calls |
 |---|---|---|
-| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchAccounts(addresses)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()`; the address discovery of a wallet, `discoverAddresses(seed, scheme, metadata)`, and its next account and next address, `addWalletAccount` and `nextWalletAddress`, which read with `fetchAccounts` |
+| read | `configureReadApi(url)`, read back with `readApiBaseUrl()` | every read: `fetchStatus()`, `fetchAccount(address)`, `fetchAccounts(addresses)`, `fetchTransactions(address)`, `fetchWalletTransactions(addresses)`, `fetchTransaction(txid)`, `fetchPublicKey(address)`, `fetchSignature(hash)`, `fetchTransactionSignatures(txid)`, `fetchContract(cid)`, `fetchCell(key)`, `fetchPrice()`, `fetchTrades()`; the address discovery of a wallet, `discoverAddresses(seed, scheme, metadata)`, and its next account and next address, `addWalletAccount` and `nextWalletAddress`, which read with `fetchAccounts` |
 | node | `configureApi(url)`, read back with `apiBaseUrl()` | the submission of a signed transaction: `submitTransaction`, `submitWithSequenceRetry`; the faucet of a test network: `requestFaucet`; the multisig requests: `createMultisigRequest`, `fetchMultisigRequests`, `fetchMultisigRequest`, `sendMultisigSignature`, `submitMultisigRequest` |
 
 The read address is a read mirror; the node address is the Accountable Node. No read of the chain is sent to
@@ -325,6 +325,21 @@ latest account has handed out. The mirror must have the list read: there is no f
 asset the transaction paid. It answers `null` while the mirror does not have the transaction. The sender pays the
 fee on top of the amount, for a transfer and for a contract call; a mint and the bootstrap transactions pay none,
 and their record has no `fee`.
+
+Public keys and signatures: a transaction carries the address of each signer and the hash of its signatures, and
+the mirror answers what they stand for. Each of the three reads is one request, answers `null` while the mirror
+does not have the record, and hands on nothing unchecked: an answer that fails its check is refused with an
+`ApiError`, so a client shows and uses what it gets without a check of its own.
+
+- `fetchPublicKey(address)` answers `{ address, publicKey, blockCount }`: the public key of the address, the key
+  itself, and the height of the block that carried it first. The key gives the address asked.
+- `fetchSignature(hash)` answers `{ hash, signature, blockCount }`: the signature entries of a signature hash, as an
+  envelope of a transaction or a block header names it. The entries give the hash asked (`signatureHash`).
+- `fetchTransactionSignatures(txid)` answers `{ txid, blockCount, position, transaction, signers }`: the transaction
+  as the chain holds it, its envelopes compact, and one entry per signer, `{ address, publicKey, signatureHash,
+  signature }`, in the order of its signature list. The transaction gives the id asked (`computeTxId`), the signers
+  are those its envelopes name and no other (`requireExactDetached`), every key gives its address and every list its
+  hash, and every signature verifies over the transaction (`resolveTransaction`, `validateTransactionSignatures`).
 
 `fetchWalletTransactions(addresses, limit, before)` reads the history of a whole wallet in one request: the
 transactions of the listed addresses merged, newest first, each transaction once, with the block height and
@@ -387,7 +402,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance; signed with the chain id of the registered network, and verified for that network and chain |
 | `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |
 | `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`); the file's `scheme` field is the signature scheme of the wallet's keys, `walletSchemeOf(network)` for a new wallet; a file is created only with a scheme the protocol version of its `network` accepts |
-| `api` | the API client of the read mirror and the Accountable Node, the address discovery of a wallet, `discoverAddresses`, and its next account and next address, `addWalletAccount` and `nextWalletAddress` (separate entry point) |
+| `api` | the API client of the read mirror and the Accountable Node, the checked reads of a public key, of the signatures of a signature hash and of a transaction with its signers, `fetchPublicKey`, `fetchSignature` and `fetchTransactionSignatures`, the address discovery of a wallet, `discoverAddresses`, and its next account and next address, `addWalletAccount` and `nextWalletAddress` (separate entry point) |
 
 The wallet file carries its scrypt parameters, so a file written with any parameter set opens with any
 client. `DEFAULT_SCRYPT_PARAMS` is N=2^17, r=8, p=1 (128 MiB), the OWASP minimum, and takes a few

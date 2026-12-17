@@ -37,6 +37,20 @@
  *                                                       as text; the mirror serves the prefixes it allows
  *                                                       (403 otherwise); 404 with details { key, height }
  *                                                       while the mirror does not have the cell
+ *   GET  /api/v1/accounts/:address/publickey         -> { address, publicKey, blockCount }: the public key of an
+ *                                                       address, the key itself, with the height of the block
+ *                                                       that carried it first; 404 with details { address,
+ *                                                       height } while the mirror does not have it
+ *   GET  /api/v1/signatures/:hash                    -> { hash, signature, blockCount }: the signature entries of
+ *                                                       a signature hash, with the height of the block that
+ *                                                       carried them first; 404 with details { hash, height }
+ *                                                       while the mirror does not have them
+ *   GET  /api/v1/transactions/:txid/signatures       -> { txid, blockCount, position, transaction, signers }: the
+ *                                                       transaction as the chain holds it, its envelopes compact,
+ *                                                       and one entry per signer, { address, publicKey,
+ *                                                       signatureHash, signature }, in the order of its
+ *                                                       signature list; 404 with details { txid, height } while
+ *                                                       the mirror does not have it
  *   GET  /api/v1/market/price                        -> MarketPrice of the latest trade, a completed SBRIT
  *                                                       sale the Accountable Node settled; 404 with
  *                                                       details { height } while no trade exists
@@ -91,6 +105,12 @@
  * sequence (ERR_INVALID_SEQUENCE) and name the one it expects in details.expected: the transaction is then
  * built and signed again with that sequence and submitted once more. submitWithSequenceRetry does both steps.
  *
+ * Public keys and signatures: a transaction carries the address of each signer and the hash of its signatures, and
+ * the mirror answers the key and the signatures they stand for. The client hands on none of them unchecked:
+ * fetchPublicKey answers a key that gives the address asked, fetchSignature a list that gives the hash asked, and
+ * fetchTransactionSignatures a transaction whose id is the one asked and whose signatures verify with the keys
+ * answered. An answer that fails its check is refused with an ApiError, as an answer of another shape is.
+ *
  * Address discovery: discoverAddresses finds the used addresses of a wallet, the same way for every client: the
  * accounts in their order until one has no used address, each account until the gap limit of unused addresses in a
  * row. It asks with the list read of the mirror, fetchAccounts, up to MAX_ACCOUNTS_QUERY addresses in a request,
@@ -116,11 +136,14 @@
  */
 
 import { ErrorCode } from 'streembit-bc-types';
-import type { StateDiffRole, ContractCallTransaction, TransactionSignature, TransactionSubmission, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
+import type { StateDiffRole, ContractCallTransaction, Transaction, TransactionSignature, TransactionSubmission, DetachedSignatures, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from './encoding';
 import { encodePublicKey } from './utility';
 import { Dec } from './decimal';
 import { deriveAddressOnly } from './keys';
+import { createUserAddress } from './address';
+import { signatureHash, requireExactDetached } from './detached';
+import { computeTxId, resolveTransaction, validateTransactionSignatures } from './transaction';
 import { statedChainId, requireStatedNetwork } from './versioned';
 import type { DerivedAddress, WalletAddress } from './keys';
 import { ADDRESS_GAP_LIMIT, lastUsedIndex, trackedAccounts } from './metadata';
@@ -134,6 +157,9 @@ const ENDPOINTS = {
     transactions: (address: string, limit: number) => `/api/v1/accounts/${encodeURIComponent(address)}/transactions?limit=${limit}`,
     transaction: (txid: string) => `/api/v1/transactions/${encodeURIComponent(txid)}`,
     transactionsQuery: () => '/api/v1/transactions/query',
+    accountPublicKey: (address: string) => `/api/v1/accounts/${encodeURIComponent(address)}/publickey`,
+    signature: (hash: string) => `/api/v1/signatures/${encodeURIComponent(hash)}`,
+    transactionSignatures: (txid: string) => `/api/v1/transactions/${encodeURIComponent(txid)}/signatures`,
     contract: (cid: string) => `/api/v1/contracts/${encodeURIComponent(cid)}`,
     cell: (key: string) => `/api/v1/cell?key=${encodeURIComponent(key)}`,
     submit: () => '/api/v1/transactions',
@@ -248,6 +274,47 @@ export interface WalletTransactionsPage {
     next: string | null;
     /** the mirror's height. Streembit has no confirmations: a block is final when written, and a transaction the mirror has is final; blockCount says where it is */
     height: number;
+}
+
+/** The public key of an address, as fetchPublicKey answers it: the key gives the address */
+export interface AccountPublicKey {
+    address: string;
+    /** the key itself, keysource 'key' */
+    publicKey: SignerPublicKey;
+    /** height of the block that carried the key first */
+    blockCount: number;
+}
+
+/** The signature entries of a signature hash, as fetchSignature answers them: the entries give the hash */
+export interface SignatureRecord {
+    hash: string;
+    /** the signature entries, in the order of their scheme */
+    signature: string[];
+    /** height of the block that carried the signatures first */
+    blockCount: number;
+}
+
+/** One signer of a transaction: the address and the signature hash its envelope names, with the public key and the signatures they stand for */
+export interface TransactionSigner {
+    address: string;
+    /** the key itself, keysource 'key' */
+    publicKey: SignerPublicKey;
+    signatureHash: string;
+    /** the signature entries, in the order of their scheme */
+    signature: string[];
+}
+
+/** A transaction with its signers, as fetchTransactionSignatures answers it: the transaction gives the txid and every signature verifies */
+export interface TransactionSignatures {
+    txid: string;
+    /** height of the block that holds the transaction */
+    blockCount: number;
+    /** position of the transaction in its block */
+    position: number;
+    /** the transaction as the chain holds it, its envelopes in the compact form */
+    transaction: Transaction;
+    /** one entry per envelope of the transaction, in the order of its signature list */
+    signers: TransactionSigner[];
 }
 
 /** One cell of the chain state as the mirror answers it */
@@ -823,6 +890,133 @@ export async function fetchTransaction(txid: string): Promise<TransactionRecord 
                 blockCount: expectNumber(body, 'blockCount', 'transaction'),
                 fee: feeOf(body, 'transaction')
             };
+        });
+    } catch (err) {
+        if (err instanceof ApiError && err.status === 404 && isRecord(err.details) && typeof err.details.height === 'number') {
+            return null;
+        }
+        throw err;
+    }
+}
+
+/** The public key of an answer: the key itself, which gives the address. Refused for any other. */
+function publicKeyOf(value: unknown, address: string, where: string): SignerPublicKey {
+    if (!isRecord(value)) throw new ApiError(`The response for ${where} has no "publicKey" object`);
+    const key = signerPublicKeyOf(value, `${where} publicKey`);
+    let keyAddress: string;
+    try {
+        keyAddress = createUserAddress(key);
+    } catch {
+        throw new ApiError(`The response for ${where} holds a public key of ${address} that is not a well-formed key`);
+    }
+    if (keyAddress !== address) throw new ApiError(`The response for ${where} holds a public key that does not give the address ${address}`);
+    return key;
+}
+
+/** The signature entries of an answer, which give the signature hash. Refused for any other. */
+function signatureEntriesOf(item: Record<string, unknown>, hash: string, where: string): string[] {
+    const entries = expectEntries(item, 'signature', where);
+    if (signatureHash(entries) !== hash) throw new ApiError(`The response for ${where} holds signatures that do not give the signature hash ${hash}`);
+    return entries;
+}
+
+/**
+ * The public key of an address with the height of the block that carried it first, or null while the mirror does
+ * not have it (the mirror's 404 with details.height). The key answered is checked: it gives the address asked, and
+ * an answer with any other key is refused. Any other failure throws, an invalid address and a 404 of an unknown
+ * route included. From the read address.
+ */
+export async function fetchPublicKey(address: string): Promise<AccountPublicKey | null> {
+    try {
+        return await request('read', ENDPOINTS.accountPublicKey(address), { method: 'GET' }, body => {
+            if (!isRecord(body)) throw new ApiError('The public key response is not an object');
+            if (body.address !== address) throw new ApiError(`The public key response holds the address "${String(body.address)}" where ${address} was asked`);
+            return { address, publicKey: publicKeyOf(body.publicKey, address, 'public key'), blockCount: expectNumber(body, 'blockCount', 'public key') };
+        });
+    } catch (err) {
+        if (err instanceof ApiError && err.status === 404 && isRecord(err.details) && typeof err.details.height === 'number') {
+            return null;
+        }
+        throw err;
+    }
+}
+
+/**
+ * The signature entries of a signature hash with the height of the block that carried them first, or null while
+ * the mirror does not have them (the mirror's 404 with details.height). The entries answered are checked: they give
+ * the hash asked (signatureHash), and an answer with any other entries is refused. Any other failure throws, a
+ * malformed hash and a 404 of an unknown route included. From the read address.
+ * @param hash The signature hash, as an envelope of a transaction or a block header names it: 64 lower-case hex characters
+ */
+export async function fetchSignature(hash: string): Promise<SignatureRecord | null> {
+    try {
+        return await request('read', ENDPOINTS.signature(hash), { method: 'GET' }, body => {
+            if (!isRecord(body)) throw new ApiError('The signature response is not an object');
+            if (body.hash !== hash) throw new ApiError(`The signature response holds the signature hash "${String(body.hash)}" where ${hash} was asked`);
+            return { hash, signature: signatureEntriesOf(body, hash, 'signature'), blockCount: expectNumber(body, 'blockCount', 'signature') };
+        });
+    } catch (err) {
+        if (err instanceof ApiError && err.status === 404 && isRecord(err.details) && typeof err.details.height === 'number') {
+            return null;
+        }
+        throw err;
+    }
+}
+
+/**
+ * One transaction as the chain holds it, with the public key and the signatures of each of its signers, its block
+ * height and its position, or null while the mirror does not have it (the mirror's 404 with details.height). One
+ * request. The answer is checked, so a client shows and uses it without a check of its own: the transaction gives
+ * the transaction id asked (computeTxId); the signers are those of its signature list, one per envelope and in its
+ * order, by address and signature hash; every key gives its address and every list its hash; the keys and lists are
+ * exactly what the envelopes name (requireExactDetached); and every signature verifies over the transaction with
+ * its key, by the rules of the protocol version the transaction carries (resolveTransaction,
+ * validateTransactionSignatures). An answer that fails one of them is refused. Any other failure throws, a
+ * malformed id and a 404 of an unknown route included. From the read address.
+ * @param txid The transaction id: 64 lower-case hex characters
+ */
+export async function fetchTransactionSignatures(txid: string): Promise<TransactionSignatures | null> {
+    const where = 'transaction signatures';
+    try {
+        return await request('read', ENDPOINTS.transactionSignatures(txid), { method: 'GET' }, body => {
+            if (!isRecord(body)) throw new ApiError('The transaction signatures response is not an object');
+            if (body.txid !== txid) throw new ApiError(`The transaction signatures response holds the transaction id "${String(body.txid)}" where ${txid} was asked`);
+            if (!isRecord(body.transaction)) throw new ApiError(`The response for ${where} has no "transaction" object`);
+            if (!Array.isArray(body.signers)) throw new ApiError(`The response for ${where} has no "signers" list`);
+            const transaction = body.transaction as unknown as Transaction;
+            let computed: string;
+            try {
+                computed = computeTxId(transaction);
+            } catch {
+                throw new ApiError(`The response for ${where} holds a transaction whose id cannot be computed`);
+            }
+            if (computed !== txid) throw new ApiError(`The response for ${where} holds a transaction whose id is ${computed}, not ${txid}`);
+            const envelopes: unknown[] = Array.isArray(transaction.signature) ? transaction.signature : [];
+            if (body.signers.length !== envelopes.length) throw new ApiError(`The response for ${where} holds ${body.signers.length} signers for the ${envelopes.length} signatures of the transaction`);
+            const detached: DetachedSignatures = { publicKeys: {}, signatures: {} };
+            const signers: TransactionSigner[] = body.signers.map((item, index) => {
+                if (!isRecord(item)) throw new ApiError('The transaction signatures response holds a signer that is not an object');
+                const address = expectString(item, 'address', `${where} signers`);
+                const hash = expectString(item, 'signatureHash', `${where} signers`);
+                const envelope = envelopes[index];
+                if (!isRecord(envelope) || !Array.isArray(envelope.publickey) || envelope.publickey[0] !== address || !Array.isArray(envelope.signature) || envelope.signature[0] !== hash) {
+                    throw new ApiError(`The response for ${where} holds a signer ${index} that is not the signer of signature ${index} of the transaction`);
+                }
+                const publicKey = publicKeyOf(item.publicKey, address, `${where} signers`);
+                const signature = signatureEntriesOf(item, hash, `${where} signers`);
+                detached.publicKeys[address] = publicKey;
+                detached.signatures[hash] = signature;
+                return { address, publicKey, signatureHash: hash, signature };
+            });
+            let failure: string | undefined;
+            try {
+                requireExactDetached(detached, transaction.signature);
+                failure = validateTransactionSignatures(resolveTransaction(transaction, detached)).error;
+            } catch (err) {
+                failure = err instanceof Error ? err.message : String(err);
+            }
+            if (failure !== undefined) throw new ApiError(`The response for ${where} holds a transaction that does not verify: ${failure}`);
+            return { txid, blockCount: expectNumber(body, 'blockCount', where), position: expectNumber(body, 'position', where), transaction, signers };
         });
     } catch (err) {
         if (err instanceof ApiError && err.status === 404 && isRecord(err.details) && typeof err.details.height === 'number') {
