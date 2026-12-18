@@ -209,6 +209,8 @@ describe('Market reads from the read mirror', () => {
     const SALE = 'ab'.repeat(32);
     const PRICE = { currency: 'USD', price: '0.5', trades: 2, updated: '2026-11-02T10:00:00.000Z', amount: '100', expectedSats: 150000, satsPerSbrit: '1500', saleId: SALE, tradeHeight: 40, height: 42 };
     const TRADE = { saleId: SALE, cid: CONTRACT, seller: ACCOUNT, buyer: ACCOUNT, amount: '100', expectedSats: 150000, satsPerSbrit: '1500', usdPriceOfSbrit: '0.5', closedAt: 1762077600000, height: 40 };
+    const MINT = { totalMinted: '1400', maxSupply: '10000000', lastMintTime: '2026-11-27T12:21:26.900Z', nextMintTime: '2026-11-27T12:23:26.000Z', intervalMilliSeconds: 120000, height: 42 };
+    let mintAnswer: Record<string, unknown> = MINT;
     const hits: string[] = [];
 
     before(async () => {
@@ -222,6 +224,7 @@ describe('Market reads from the read mirror', () => {
             if (url === '/api/v1/market/price') {
                 return hasTrade ? reply(200, PRICE) : reply(404, { error: 'ERR_KEY_NOT_FOUND', message: 'No completed trade at height 42', details: { height: 42 } });
             }
+            if (url === '/api/v1/mint') return reply(200, mintAnswer);
             if (url === '/api/v1/market/trades?limit=1') return reply(200, { trades: [TRADE], next: `40:${SALE}`, height: 42 });
             if (url === `/api/v1/market/trades?limit=1&before=40%3A${SALE}`) return reply(200, { trades: [], next: null, height: 42 });
             reply(404, { error: 'ERR_KEY_NOT_FOUND', message: `Route GET ${url} not found` });
@@ -260,11 +263,28 @@ describe('Market reads from the read mirror', () => {
         assert.deepEqual(second, { trades: [], next: null, height: 42 });
     });
 
+    it('reads the mint info with its two date-times, with null for what the chain does not have yet, leaves out a field it does not know, and refuses an answer without a required field or with a time that is a number', async () => {
+        api.configureReadApi(mirrorUrl);
+        mintAnswer = MINT;
+        assert.deepEqual(await api.fetchMintInfo(), MINT);
+        const unminted = { totalMinted: '0', maxSupply: '10000000', lastMintTime: null, nextMintTime: null, intervalMilliSeconds: null, height: 3 };
+        mintAnswer = unminted;
+        assert.deepEqual(await api.fetchMintInfo(), unminted);
+        mintAnswer = { ...MINT, totalMinted: undefined };
+        await assert.rejects(api.fetchMintInfo(), (err: unknown) => err instanceof api.ApiError && /"totalMinted"/.test(err.message));
+        mintAnswer = { ...MINT, lastSlot: 7 };
+        assert.deepEqual(await api.fetchMintInfo(), MINT);
+        mintAnswer = { ...MINT, nextMintTime: 1795779806000 };
+        await assert.rejects(api.fetchMintInfo(), (err: unknown) => err instanceof api.ApiError && /"nextMintTime"/.test(err.message));
+        mintAnswer = MINT;
+    });
+
     it('refuses the market reads while no read address is configured', async () => {
         api.configureReadApi('');
         hits.length = 0;
         await assert.rejects(api.fetchPrice(), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
         await assert.rejects(api.fetchTrades(), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
+        await assert.rejects(api.fetchMintInfo(), (err: unknown) => err instanceof api.ApiError && /read API address/.test(err.message));
         assert.deepEqual(hits, []);
     });
 });

@@ -57,6 +57,8 @@
  *   GET  /api/v1/market/trades?limit=&before=        -> { trades: TradeRecord[], next, height }
  *                                                       newest first, limit up to 100, default 20;
  *                                                       before is the next of the previous page
+ *   GET  /api/v1/mint                                -> MintInfo: the SBRIT minted so far, the time of the latest
+ *                                                       mint and the scheduled time of the next, as date-times
  *
  * The Accountable Node receives the submission of a signed transaction:
  *
@@ -169,7 +171,8 @@ const ENDPOINTS = {
     multisigSignatures: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}/signatures`,
     multisigSubmit: (id: string) => `/api/v1/multisig/${encodeURIComponent(id)}/submit`,
     price: () => '/api/v1/market/price',
-    trades: (limit: number, before?: string) => `/api/v1/market/trades?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`
+    trades: (limit: number, before?: string) => `/api/v1/market/trades?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`,
+    mint: () => '/api/v1/mint'
 };
 
 const REQUEST_TIMEOUT_MS = 10000;
@@ -366,6 +369,25 @@ export interface MarketPrice {
     saleId: string;
     /** block height of the latest trade */
     tradeHeight: number;
+    /** the mirror's height */
+    height: number;
+}
+
+/**
+ * The SBRIT minted on the chain and the mint times, each a date-time in ISO 8601, UTC. nextMintTime is the scheduled
+ * end of the first mint slot that has not ended; the mint follows when the Accountable Node submits it.
+ */
+export interface MintInfo {
+    /** SBRIT decimal string: the total minted so far */
+    totalMinted: string;
+    /** SBRIT decimal string: the maximum supply, at which issuance ends */
+    maxSupply: string;
+    /** the time of the latest mint transaction, null before the first mint */
+    lastMintTime: string | null;
+    /** null while no mint rules are published */
+    nextMintTime: string | null;
+    /** the length of a mint slot in milliseconds, null while no mint rules are published */
+    intervalMilliSeconds: number | null;
     /** the mirror's height */
     height: number;
 }
@@ -1086,6 +1108,22 @@ export async function fetchPrice(): Promise<MarketPrice | null> {
         }
         throw err;
     }
+}
+
+/** The SBRIT minted so far, the time of the latest mint and the scheduled time of the next one. From the read address. */
+export async function fetchMintInfo(): Promise<MintInfo> {
+    return request('read', ENDPOINTS.mint(), { method: 'GET' }, body => {
+        if (!isRecord(body)) throw new ApiError('The mint response is not an object');
+        const stringOrNull = (field: string): string | null => body[field] === null ? null : expectString(body, field, 'mint');
+        return {
+            totalMinted: expectString(body, 'totalMinted', 'mint'),
+            maxSupply: expectString(body, 'maxSupply', 'mint'),
+            lastMintTime: stringOrNull('lastMintTime'),
+            nextMintTime: stringOrNull('nextMintTime'),
+            intervalMilliSeconds: body.intervalMilliSeconds === null ? null : expectNumber(body, 'intervalMilliSeconds', 'mint'),
+            height: expectNumber(body, 'height', 'mint')
+        };
+    });
 }
 
 /** The newest completed trades, a page at a time; before is the next of the previous page. From the read address. */
