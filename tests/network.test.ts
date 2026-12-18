@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { CHAIN_ID, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { CHAIN_ID, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { Block, NetworkName, SignedContractStatement, TransactionSignature, TransferTransaction, TxSignParam } from 'streembit-bc-types';
 import * as W from '../src/index';
 import * as api from '../src/api';
@@ -35,7 +35,7 @@ const blockVectors = JSON.parse(readFileSync(path.join(__dirname, 'block-vectors
 const hybrid = vectors.hybrid;
 const key = hybrid.accounts[0].key;
 const CID = 'CB32h1bBLHmtxeM1m6ta4uDA4fz6v2r3odGJ3nN4NVMeinKQdGDG';
-const REQUIRED = 'The network is required: state it once with configureNetwork. Nothing is built, signed or verified for an unknown network.';
+const REQUIRED = 'The network is required: state it once with configureNetwork. Nothing is built for an unknown network.';
 /** A statement and its envelope, made by the internal signer with the protocol version given: no network is stated for it */
 const STATEMENT = { kind: 'TEST-KIND', cid: CID, fields: ['vote', W.encodePublicKey(key), 'yes'] };
 /** The statement of the first chain of devnet */
@@ -62,14 +62,18 @@ describe('while no network is stated', () => {
         api.configureApi('');
     });
 
-    it('sign and verify throw: nothing is signed or verified for an unknown network', async () => {
-        await assert.rejects(W.sign(hybrid.signature.dataHex, key), says(REQUIRED));
-        assert.throws(() => W.verify(hybrid.signature.dataHex, hybrid.signature.envelope), says(REQUIRED));
-        // whatever the scheme is
-        await assert.rejects(W.sign(hybrid.signature.dataHex, W.createKeyPair(SCHEME_SECP256K1)), says(REQUIRED));
+    it('sign and verify need no network: the signature scheme is the rule of the protocol version, not of a network', async () => {
+        assert.ok(W.verify(hybrid.signature.dataHex, hybrid.signature.envelope));
+        const envelope = await W.sign(hybrid.signature.dataHex, key);
+        assert.equal(envelope.scheme, SCHEME_ED25519_MLDSA65);
+        assert.ok(W.verify(hybrid.signature.dataHex, envelope));
+        assert.equal(W.walletSchemeOf(), SCHEME_ED25519_MLDSA65);
+        // a scheme the protocol version does not accept signs nothing
+        await assert.rejects(W.sign(hybrid.signature.dataHex, W.createKeyPair(SCHEME_SECP256K1)), says('The signature scheme "secp256k1" is not accepted by protocol version 1'));
+        assert.equal(W.configuredNetwork(), '');
     });
 
-    it('a contract statement is neither signed nor verified: every statement function says that the network is required', async () => {
+    it('a contract statement is neither signed nor verified, because it carries the chain id: every statement function says that the network is required', async () => {
         await assert.rejects(W.signContractStatement(STATEMENT, key), says(REQUIRED));
         await assert.rejects(W.signSaleAcceptance({ cid: CID, saleId: 'ab'.repeat(32), btcRefundAddress: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx' }, key), says(REQUIRED));
         // a valid statement is not answered as "not valid" because the program did not state its network
@@ -78,7 +82,7 @@ describe('while no network is stated', () => {
         assert.throws(() => W.verifySaleAcceptance({ chainId: CHAIN_ID.DEVNET_1, cid: CID, saleId: 'ab'.repeat(32), buyerAddress: hybrid.accounts[0].address, buyerPublicKey: W.encodePublicKey(key), btcRefundAddress: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx', signature: signed.signature }), says(REQUIRED));
     });
 
-    it('a transaction is not built: the builders take no version and have no network to take it from', () => {
+    it('a transaction is not built: the builders take no chain id and have no network to take it from', () => {
         const v = hybrid.transfer.tx;
         assert.throws(() => W.buildTransferTx({ from: v.from, to: v.to, amount: v.amount, asset: v.asset, sequence: v.sequence }), says(REQUIRED));
         assert.throws(() => W.buildContractCallTx({ from: v.from, to: 'CB32h1bBLHmtxeM1m6ta4uDA4fz6v2r3odGJ3nN4NVMeinKQdGDG', method: 'query', codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence: 1 }), says(REQUIRED));
@@ -111,7 +115,7 @@ describe('while no network is stated', () => {
         const file = await W.createWalletFile(vectors.mnemonic, 'Wallet-File#2026', { network: 'devnet', kdfParams });
         assert.equal(file.scheme, SCHEME_ED25519_MLDSA65);
         assert.equal(await W.openWalletFile(file, 'Wallet-File#2026'), vectors.mnemonic);
-        await assert.rejects(W.createWalletFile(vectors.mnemonic, 'Wallet-File#2026', { network: 'devnet', scheme: SCHEME_ED25519, kdfParams }), /is not accepted on devnet, protocol version 1/);
+        await assert.rejects(W.createWalletFile(vectors.mnemonic, 'Wallet-File#2026', { network: 'devnet', scheme: SCHEME_ED25519, kdfParams }), /is not accepted by protocol version 1/);
         assert.equal(W.deriveAccount(vectors.mnemonic, SCHEME_ED25519_MLDSA65, 0, 0).address, hybrid.accounts[0].address);
         for (const scheme of [SCHEME_ED25519_MLDSA65, SCHEME_ED25519, SCHEME_SECP256K1] as const) {
             const pair = W.createKeyPair(scheme);
@@ -139,10 +143,9 @@ describe('configureNetwork', () => {
         const t = hybrid.transfer.tx;
         assert.throws(() => W.buildTransferTx({ from: t.from, to: t.to, amount: t.amount, asset: t.asset, sequence: t.sequence }), says(REQUIRED));
         assert.equal(W.configuredNetwork(), '');
-        assert.throws(() => W.verify(hybrid.signature.dataHex, hybrid.signature.envelope), says(REQUIRED));
     });
 
-    it('states the network: transactions are then built, and data signed and verified, for its protocol version', async () => {
+    it('states the network: transactions are then built for its chain, with the protocol version of the SDK', async () => {
         for (const network of NETWORKS) {
             W.configureNetwork(network);
             assert.equal(W.configuredNetwork(), network);
@@ -152,12 +155,12 @@ describe('configureNetwork', () => {
             assert.ok(W.verify(hybrid.signature.dataHex, envelope), network);
             await assert.rejects(W.sign(hybrid.signature.dataHex, W.createKeyPair(SCHEME_SECP256K1)), says('The signature scheme "secp256k1" is not accepted by protocol version 1'));
         }
-        // a transaction is built with the version of the stated network
+        // a transaction is built with the protocol version, the same on every network
         const v = hybrid.transfer.tx;
         for (const network of NETWORKS) {
             W.configureNetwork(network);
             const tx = W.buildTransferTx({ from: v.from, to: v.to, amount: v.amount, asset: v.asset, sequence: v.sequence, timestamp: v.timestamp, salt: v.salt });
-            assert.equal(tx.version, NETWORK_VERSION[network], network);
+            assert.equal(tx.version, CHAIN_VERSION.V1, network);
             assert.equal(tx.chainId, NETWORK_CHAIN_IDS[network][0], network);
             assert.equal(W.configuredChainId(), NETWORK_CHAIN_IDS[network][0], network);
             // the vectors are of the first chain of devnet

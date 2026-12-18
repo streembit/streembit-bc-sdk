@@ -4,8 +4,8 @@
  * Account state is passed in: the caller supplies the sender's next sequence, which a wallet obtains from the API
  * (./api). Contract calls also need the contract's codeHash, sandboxHash and location from the API (the node
  * reads them from acct/<cid>/meta). The chain id and the protocol version are not passed in: a transaction is
- * built with the chain id and the version of the network the program registered once with configureNetwork, and
- * is not built while none is registered.
+ * built with the protocol version of the SDK and the chain id of the network the program registered once with
+ * configureNetwork, and is not built while none is registered.
  *
  * Signing preimage (serializeForSigning): the deterministic JSON of the transaction without signature and
  * fee, as hex. The fee amount and asset stay on the transaction; the fee recipient is the attester the block
@@ -52,7 +52,7 @@ import { blake2b256, createSalt } from './hashing';
 import { publicKeyOwnsAddress, isUserAddress } from './address';
 import { detachEnvelope, resolveEnvelope, mergeDetached } from './detached';
 import { isSchemeImplemented } from './signing';
-import { signForVersion, verifyForVersion, isSchemeAccepted, notAcceptedText, statedVersion, statedChainId } from './versioned';
+import { signForVersion, verifyForVersion, isSchemeAccepted, notAcceptedText, statedChainId, PROTOCOL_VERSION } from './versioned';
 
 
 export interface TransferParams {
@@ -188,7 +188,7 @@ export function buildTransferTx(p: TransferParams): TransferTransaction {
         throw new Error('Amount must be a positive number in string format');
     }
     return {
-        version: statedVersion(),
+        version: PROTOCOL_VERSION,
         chainId: statedChainId(),
         type: TxType.TRANSFER,
         from: p.from,
@@ -235,7 +235,7 @@ export function buildContractCallTx(p: ContractCallParams): ContractCallTransact
         throw new Error(`Invalid or missing sandboxHash for contract at address: ${p.to}`);
     }
     return {
-        version: statedVersion(),
+        version: PROTOCOL_VERSION,
         chainId: statedChainId(),
         type: TxType.CONTRACT_CALL,
         from: p.from,

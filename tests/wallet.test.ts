@@ -26,7 +26,8 @@
  * ML-DSA-65 seed by bip32 and its public key and signature by @noble/post-quantum. An ML-DSA signature is hedged,
  * so the vector signature is verified here and a signature made here is verified with those implementations.
  *
- * sign and verify work for the network stated with configureNetwork; this file states devnet. What happens while
+ * sign and verify need no network; transactions are built for the network stated with configureNetwork, and this
+ * file states devnet. What happens while
  * no network is stated is in tests/network.test.ts, which runs in its own process.
  *
  * Optional: WALLET_TEST_MNEMONIC and WALLET_TEST_ADDRESS (account 0, index 0, as printed by the CLI
@@ -45,7 +46,7 @@ import * as blake from 'blakejs';
 import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streembit-bc-crypto';
 import { ed25519 as nobleEd25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { TxType, SYSTEM_MINT_ADDRESS, MintReward, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION } from 'streembit-bc-types';
+import { TxType, SYSTEM_MINT_ADDRESS, MintReward, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS } from 'streembit-bc-types';
 import type { Transaction, MintTx, TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName, DetachedSignatures } from 'streembit-bc-types';
 
 import * as W from '../src';
@@ -319,13 +320,9 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.equal(SIGNATURE_CONTEXT_TEXT, 'streembit');
         });
 
-        it('the schemes a protocol version accepts and the version of a network come from streembit-bc-types', () => {
+        it('the schemes a protocol version accepts come from streembit-bc-types', () => {
             assert.deepEqual([...NETWORKS], ['mainnet', 'testnet', 'devnet']);
             assert.deepEqual(CHAIN_SCHEMES[CHAIN_VERSION.V1], [SCHEME_ED25519_MLDSA65]);
-            for (const network of NETWORKS) {
-                assert.equal(NETWORK_VERSION[network], CHAIN_VERSION.V1, network);
-                assert.deepEqual(CHAIN_SCHEMES[NETWORK_VERSION[network]], [SCHEME_ED25519_MLDSA65], network);
-            }
             assert.ok(isSchemeAccepted(SCHEME_ED25519_MLDSA65, CHAIN_VERSION.V1));
             for (const scheme of implementedSchemes().filter(name => name !== SCHEME_ED25519_MLDSA65)) {
                 assert.ok(W.isSchemeImplemented(scheme), scheme);
@@ -377,18 +374,18 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.equal(W.configuredChainId(), CHAIN_ID.DEVNET_2);
             W.configureNetwork('devnet');
             assert.equal(W.configuredChainId(), CHAIN_ID.DEVNET_1);
-            // a transaction is built with the chain id and the version of the registered network: the builder takes neither
+            // a transaction is built with the protocol version and the chain id of the registered network: the builder takes neither
             const t = hybrid.transfer.tx;
             const params = { from: t.from, to: t.to, amount: t.amount, asset: t.asset, sequence: t.sequence };
-            assert.equal(W.buildTransferTx(params).version, NETWORK_VERSION.devnet);
-            assert.equal(W.buildTransferTx({ ...params, version: 99 } as W.TransferParams).version, NETWORK_VERSION.devnet, 'a version given is not read');
+            assert.equal(W.buildTransferTx(params).version, CHAIN_VERSION.V1);
+            assert.equal(W.buildTransferTx({ ...params, version: 99 } as W.TransferParams).version, CHAIN_VERSION.V1, 'a version given is not read');
             assert.equal(W.buildTransferTx({ ...params, chainId: 99 } as W.TransferParams).chainId, CHAIN_ID.DEVNET_1, 'a chain id given is not read');
             const c = hybrid.contractCall.tx;
             const call = W.buildContractCallTx({ chainId: 99, from: c.from, to: c.to, method: c.method, codeHash: c.codeHash, sandboxHash: c.sandboxHash, sequence: c.sequence, version: 99 } as W.ContractCallParams);
-            assert.equal(call.version, NETWORK_VERSION.devnet);
+            assert.equal(call.version, CHAIN_VERSION.V1);
             assert.equal(call.chainId, CHAIN_ID.DEVNET_1);
             const exported = W as unknown as Record<string, unknown>;
-            for (const internal of ['signForVersion', 'verifyForVersion', 'isSchemeAccepted', 'statedVersion', 'statedChainId', 'requireStatedNetwork', 'stateNetwork', 'statedNetwork', 'DEFAULT_WALLET_SCHEME']) {
+            for (const internal of ['signForVersion', 'verifyForVersion', 'isSchemeAccepted', 'statedVersion', 'PROTOCOL_VERSION', 'statedChainId', 'requireStatedNetwork', 'stateNetwork', 'statedNetwork', 'DEFAULT_WALLET_SCHEME']) {
                 assert.equal(exported[internal], undefined, internal);
             }
             assert.equal(W.sign.length, 2);
@@ -1092,14 +1089,12 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
         it('records the scheme of the wallet beside the network: ed25519+ml-dsa-65 for a new or restored wallet', async () => {
             const password = 'Wallet-File#2026';
             const kdfParams = LIGHT_KDF;
-            for (const network of NETWORKS) {
-                assert.equal(W.walletSchemeOf(network), CHAIN_SCHEMES[NETWORK_VERSION[network]][0], network);
-                assert.equal(W.walletSchemeOf(network), 'ed25519+ml-dsa-65', network);
-                assert.ok(W.isSchemeImplemented(W.walletSchemeOf(network)), network);
-                assert.ok(isSchemeAccepted(W.walletSchemeOf(network), NETWORK_VERSION[network]), network);
-            }
-            assert.throws(() => W.walletSchemeOf('regtest' as NetworkName), says('Unknown network "regtest": the networks are mainnet, testnet, devnet'));
-            assert.throws(() => W.walletSchemeOf(undefined as unknown as NetworkName), /Unknown network "undefined"/);
+            // the scheme of a new wallet is the rule of the protocol version: it takes no network
+            assert.equal(W.walletSchemeOf.length, 0);
+            assert.equal(W.walletSchemeOf(), CHAIN_SCHEMES[CHAIN_VERSION.V1][0]);
+            assert.equal(W.walletSchemeOf(), 'ed25519+ml-dsa-65');
+            assert.ok(W.isSchemeImplemented(W.walletSchemeOf()));
+            assert.ok(isSchemeAccepted(W.walletSchemeOf(), CHAIN_VERSION.V1));
             const file = await W.createWalletFile(vectors.mnemonic, password, { network: 'devnet', kdfParams });
             assert.equal(file.scheme, 'ed25519+ml-dsa-65');
             assert.equal(file.network, 'devnet');
@@ -1120,12 +1115,12 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.equal((await W.changeWalletPassword(file, password, 'Another-Pass#2027', kdfParams)).scheme, 'ed25519+ml-dsa-65');
         });
 
-        it('a wallet file is not created with a scheme the protocol version of its network does not accept, nor for an unknown network', async () => {
+        it('a wallet file is not created with a scheme the protocol version does not accept, nor for an unknown network', async () => {
             const password = 'Wallet-File#2026';
             const kdfParams = LIGHT_KDF;
             for (const scheme of implementedSchemes().filter(name => name !== SCHEME_ED25519_MLDSA65)) {
                 for (const network of NETWORKS) {
-                    await assert.rejects(W.createWalletFile(vectors.mnemonic, password, { network, scheme, kdfParams }), says(`The signature scheme "${scheme}" of the wallet is not accepted on ${network}, protocol version ${NETWORK_VERSION[network]}`), `${scheme} on ${network}`);
+                    await assert.rejects(W.createWalletFile(vectors.mnemonic, password, { network, scheme, kdfParams }), says(`The signature scheme "${scheme}" of the wallet is not accepted by protocol version ${CHAIN_VERSION.V1}`), `${scheme} on ${network}`);
                 }
             }
             await assert.rejects(W.createWalletFile(vectors.mnemonic, password, { network: 'regtest' as NetworkName, kdfParams }), says('Unknown network "regtest": the networks are mainnet, testnet, devnet'));

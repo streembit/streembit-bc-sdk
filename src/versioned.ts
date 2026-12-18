@@ -1,15 +1,16 @@
 /**
  * Signing and verifying for a protocol version: the one place where the SDK applies the rule of which signature
- * schemes a protocol version accepts, and the one place that holds what the program registered: its network and
- * the chain id of that network. Internal: not exported by index.ts. No function a caller of the SDK uses takes a
- * version or a chain id for what it builds; both follow from the registration, by the tables of
- * streembit-bc-types (NETWORK_VERSION, NETWORK_CHAIN_IDS). The callers here are the modules that know a version:
- *   ./signing      the version of the stated network, for sign and verify
- *   ./transaction  the version of the stated network for a transaction being built; the version a transaction
- *                  carries when it is signed or validated
+ * schemes a protocol version accepts, the one place that names the protocol version the SDK works with
+ * (PROTOCOL_VERSION) and the one place that holds what the program registered: its network and the chain id of
+ * that network. Internal: not exported by index.ts. No function a caller of the SDK uses takes a version or a
+ * chain id for what it builds: the version is PROTOCOL_VERSION and the chain id follows from the registration
+ * (NETWORK_CHAIN_IDS of streembit-bc-types). The protocol version does not depend on the network. The callers
+ * here are the modules that know a version:
+ *   ./signing      PROTOCOL_VERSION, for sign and verify
+ *   ./transaction  PROTOCOL_VERSION for a transaction being built; the version a transaction carries when it is
+ *                  signed or validated
  *   ./block        the version the block header carries
- *   ./statement    the stated network, required before a statement is verified
- *   ./walletfile   the version of the network a wallet file is created for
+ *   ./walletfile   PROTOCOL_VERSION, for the scheme of a wallet file
  *
  * The rule is the table of streembit-bc-types: CHAIN_SCHEMES lists the schemes of each protocol version. A scheme
  * that is not in the list of the version signs nothing and verifies nothing here, whatever the crypto package
@@ -18,17 +19,20 @@
 
 import { getCrypto, hexToBytes, utf8ToBytes } from 'streembit-bc-crypto';
 import type { PublicKey } from 'streembit-bc-crypto';
-import { CHAIN_SCHEMES, NETWORKS, NETWORK_CHAIN_IDS, NETWORK_VERSION, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
+import { CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS, SIGNATURE_CONTEXT_TEXT } from 'streembit-bc-types';
 import type { NetworkName, SignatureScheme, SignerPublicKey, TxSignParam, SignatureEnvelope } from 'streembit-bc-types';
 
 const CONTEXT = utf8ToBytes(SIGNATURE_CONTEXT_TEXT);
+
+/** The protocol version the SDK builds, signs and verifies with: the schemes it accepts are CHAIN_SCHEMES of streembit-bc-types */
+export const PROTOCOL_VERSION = CHAIN_VERSION.V1;
 
 /** The network of this program, registered with configureNetwork of ./signing; empty while none is registered */
 let network: NetworkName | '' = '';
 /** The chain id of this program, one of the chain ids of its network; 0 while no network is registered */
 let chainId = 0;
 
-const NOT_REGISTERED = 'The network is required: state it once with configureNetwork. Nothing is built, signed or verified for an unknown network.';
+const NOT_REGISTERED = 'The network is required: state it once with configureNetwork. Nothing is built for an unknown network.';
 
 /** True when the name is one of NETWORKS */
 export function isNetworkName(name: unknown): name is NetworkName {
@@ -60,14 +64,6 @@ export function stateNetwork(name: NetworkName, id?: number): void {
 /** The stated network; an empty string while none is stated */
 export function statedNetwork(): NetworkName | '' {
     return network;
-}
-
-/** The protocol version of the stated network; throws while no network is stated */
-export function statedVersion(): number {
-    if (!network) {
-        throw new Error(NOT_REGISTERED);
-    }
-    return NETWORK_VERSION[network];
 }
 
 /** The registered chain id; throws while no network is stated */

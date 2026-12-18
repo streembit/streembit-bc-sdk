@@ -9,10 +9,10 @@
  * signed statement carries the signature envelope. The chain id and the contract id inside the string mean a statement
  * cannot be replayed on another chain or against another contract.
  *
- * A statement carries no protocol version: it is signed and verified with the SDK's sign and verify, for the network
- * of the program, stated once with configureNetwork. A scheme the version of that network does not accept signs no
- * statement and verifies none. While no network is stated every function here that signs or verifies throws: a
- * statement is never answered as not valid because the program did not state its network.
+ * A statement carries no protocol version: it is signed and verified with the SDK's sign and verify. A scheme the
+ * protocol version does not accept signs no statement and verifies none. A statement carries the chain id of the
+ * network of the program, stated once with configureNetwork. While no network is stated every function here that
+ * signs or verifies throws: a statement is never answered as not valid because the program did not state its network.
  *
  * The chain id inside the string is the registered one: the signers take none and write it, and the verifiers
  * refuse a statement that carries the chain id of another chain.
@@ -25,7 +25,7 @@
 import { SALE_ACCEPTANCE_KIND } from 'streembit-bc-types';
 import type { ContractStatement, SignedContractStatement, SignedSaleAcceptance, TxSignParam } from 'streembit-bc-types';
 import { sign, verify } from './signing';
-import { statedVersion, statedChainId } from './versioned';
+import { requireStatedNetwork, statedChainId } from './versioned';
 import { encodePublicKey } from './utility';
 import { createUserAddress } from './address';
 import { bytesToHex, utf8ToBytes } from './encoding';
@@ -79,7 +79,7 @@ export async function signContractStatement(statement: ContractStatementFields, 
  * and for one that carries another chain id. Throws while no network is stated.
  */
 export function verifyContractStatement(signed: SignedContractStatement): boolean {
-    statedVersion();
+    requireStatedNetwork();
     try {
         const envelope = signed.signature;
         if (signed.chainId !== statedChainId()) {
@@ -132,7 +132,7 @@ export async function signSaleAcceptance(fields: SaleAcceptanceFields, key: TxSi
  * Throws while no network is stated.
  */
 export function verifySaleAcceptance(acceptance: SignedSaleAcceptance): boolean {
-    statedVersion();
+    requireStatedNetwork();
     try {
         const envelope = acceptance.signature;
         if (!envelope || encodePublicKey(envelope) !== acceptance.buyerPublicKey) {

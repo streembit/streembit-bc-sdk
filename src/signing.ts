@@ -21,10 +21,10 @@
  *
  * Which schemes sign and verify. A protocol version accepts the schemes CHAIN_SCHEMES of streembit-bc-types lists
  * for it, and a scheme outside that list signs nothing and verifies nothing, whatever is implemented. No caller
- * gives a version, and none is given to a caller. sign and verify here take it from the network of the program,
- * stated once at its start with configureNetwork (NETWORK_VERSION of streembit-bc-types gives the version of a
- * network), and so do the transaction builders; a transaction that exists is signed and validated by the version
- * it carries, and a block by the version of its header.
+ * gives a version, and none is given to a caller. sign and verify here work with the protocol version of the SDK
+ * (PROTOCOL_VERSION of ./versioned), and so do the transaction builders; the version does not depend on the
+ * network, so a key is created and data is signed and verified without one. A transaction that exists is signed
+ * and validated by the version it carries, and a block by the version of its header.
  * createKeyPair, keyPairOf, isKeyPair, isPublicKey and publicKeyBytes make no signature and apply no such rule.
  *
  * A key or a signature that an envelope does not carry itself (keysource 'location', signaturesource 'hash')
@@ -33,19 +33,18 @@
 
 import { getCrypto } from 'streembit-bc-crypto';
 import type { NetworkName, SignatureScheme, SignerPublicKey, TxSignParam, SignatureEnvelope } from 'streembit-bc-types';
-import { carriedKey, signForVersion, verifyForVersion, stateNetwork, statedNetwork, statedVersion, statedChainId } from './versioned';
+import { carriedKey, signForVersion, verifyForVersion, stateNetwork, statedNetwork, statedChainId, PROTOCOL_VERSION } from './versioned';
 
 /**
  * Registers the network of this program, once, at its start: mainnet, testnet or devnet. It is the one thing a
- * program states about the chain. Transactions are built, and data is signed and verified, for that network from
- * then on: its protocol version is NETWORK_VERSION of streembit-bc-types, the schemes the version accepts are
- * CHAIN_SCHEMES and its chain ids are NETWORK_CHAIN_IDS.
+ * program states about the chain. It gives the chain id, NETWORK_CHAIN_IDS of streembit-bc-types: transactions
+ * and statements are built, and contract addresses made, for that chain from then on. The signature scheme does
+ * not depend on it.
  *
  * A network can have more than one chain, so that developers and testers can run a second one. chainId names the
  * chain; when it is left out the chain is the first of the network's list, which is what a user on mainnet and
  * every program that names none gets. Throws for a name that is not one of NETWORKS and for a chain id that is
- * not one of the network's: nothing is registered then, and a program that is not registered builds, signs and
- * verifies nothing.
+ * not one of the network's: nothing is registered then, and a program that is not registered builds nothing.
  */
 export function configureNetwork(name: NetworkName, chainId?: number): void {
     stateNetwork(name, chainId);
@@ -87,21 +86,21 @@ export function keyPairOf(keysecret: string, scheme: SignatureScheme): TxSignPar
 /**
  * Signs the data (hex) with the key pair and gives the signature envelope, its fields in the order they are
  * written everywhere: keysource, publickey, scheme, signature, signaturesource. The envelope carries the public
- * key of the pair as given; isKeyPair tells whether the secret belongs to it. Throws while no network is stated,
- * and for a scheme the protocol version of the stated network does not accept.
+ * key of the pair as given; isKeyPair tells whether the secret belongs to it. Throws for a scheme the protocol
+ * version does not accept. Needs no network.
  */
 export async function sign(dataHex: string, key: TxSignParam): Promise<SignatureEnvelope> {
-    return signForVersion(dataHex, key, statedVersion());
+    return signForVersion(dataHex, key, PROTOCOL_VERSION);
 }
 
 /**
  * True when the envelope's signature verifies over the data (hex) with the envelope's public key, both in the
- * written form of the envelope's scheme, and the protocol version of the stated network accepts the scheme. False
- * for anything else, a scheme that is not implemented or not accepted included. Throws while no network is stated,
- * and for an envelope that is not resolved: its key is a location or its signature a hash.
+ * written form of the envelope's scheme, and the protocol version accepts the scheme. False for anything else, a
+ * scheme that is not implemented or not accepted included. Throws for an envelope that is not resolved: its key
+ * is a location or its signature a hash. Needs no network.
  */
 export function verify(dataHex: string, envelope: SignatureEnvelope): boolean {
-    return verifyForVersion(dataHex, envelope, statedVersion());
+    return verifyForVersion(dataHex, envelope, PROTOCOL_VERSION);
 }
 
 /** True when the key is carried itself and is well formed for its scheme. Never throws. */

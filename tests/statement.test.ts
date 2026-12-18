@@ -3,9 +3,9 @@
  * external payment contract built on them. The contract verifies the same hex through the sandbox's crypto.verify,
  * which is the SDK's verify, so a statement that verifies here verifies there.
  *
- * A statement carries no protocol version: it is signed and verified for the network stated with configureNetwork,
- * devnet in this file, and so with the scheme its protocol version accepts, ed25519+ml-dsa-65. The chain id inside
- * a statement is the registered one: the signers take none.
+ * A statement carries no protocol version: it is signed and verified with the scheme the protocol version accepts,
+ * ed25519+ml-dsa-65. The chain id inside a statement is the one registered with configureNetwork, devnet in this
+ * file: the signers take none.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

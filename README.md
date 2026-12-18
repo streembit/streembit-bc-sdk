@@ -77,9 +77,8 @@ The shapes are those of `streembit-bc-types`:
 
 ```typescript
 import { SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import { configureNetwork, createKeyPair, keyPairOf, sign, verify, isKeyPair, encodePublicKey, decodePublicKey, encodeSecret, decodeSecret } from 'streembit-bc-sdk';
+import { createKeyPair, keyPairOf, sign, verify, isKeyPair, encodePublicKey, decodePublicKey, encodeSecret, decodeSecret } from 'streembit-bc-sdk';
 
-configureNetwork('devnet');                           // once, at the start of the program: see "The network of a program"
 const pair = createKeyPair(SCHEME_ED25519_MLDSA65);   // a new key pair
 const envelope = await sign(dataHex, pair);           // { keysource, publickey, scheme, signature, signaturesource }
 const valid = verify(dataHex, envelope);              // true
@@ -152,12 +151,12 @@ const again = keyPairOf(secret.keysecret, secret.scheme);
 
 ## The network of a program
 
-A program states one thing about the chain: its network. It registers it once, and the SDK works out the rest
-from the tables of `streembit-bc-types`: the chain id (`NETWORK_CHAIN_IDS`), the protocol version
-(`NETWORK_VERSION`) and the signature schemes that version accepts (`CHAIN_SCHEMES`). No function of the SDK
-takes a chain id or a protocol version for what it builds, and no program picks a signature scheme. None of the
-three is a configuration value: they cannot differ between two machines of one network, so they are written once,
-in `streembit-bc-types`, and no server decides them for a program.
+A program states one thing about the chain: its network. It registers it once, and the SDK takes the chain id
+from it (`NETWORK_CHAIN_IDS` of `streembit-bc-types`). The protocol version and the signature schemes it accepts
+(`CHAIN_VERSION` and `CHAIN_SCHEMES`) do not depend on the network: the SDK works with one protocol version, so a
+key is created and data is signed and verified without a network. No function of the SDK takes a chain id or a
+protocol version for what it builds, and no program picks a signature scheme. None of the three is a
+configuration value: they are written once, in `streembit-bc-types`, and no server decides them for a program.
 
 **Where the chain id comes from**
 
@@ -174,11 +173,11 @@ in `streembit-bc-types`, and no server decides them for a program.
 
 | What is done | Where the protocol version comes from |
 |---|---|
-| a transaction is built: `buildTransferTx`, `buildContractCallTx` | the network stated with `configureNetwork`; the builder writes it into the transaction |
+| a transaction is built: `buildTransferTx`, `buildContractCallTx` | the protocol version of the SDK; the builder writes it into the transaction |
 | a transaction that exists is signed or validated: `signTransaction`, `getTxSignatures`, `validateTransactionSignatures` | the transaction, `tx.version`, which the builder wrote |
 | a block: `signBlockAsCreator`, `verifyCreatorSignature` | the block header, `block.header.version` |
-| a wallet file is created: `createWalletFile`, `walletSchemeOf` | the network the file is created for |
-| any other data: `sign`, `verify`, and the contract statements built on them, `signContractStatement`, `verifyContractStatement`, `signSaleAcceptance`, `verifySaleAcceptance` | the network stated with `configureNetwork` |
+| a wallet file is created: `createWalletFile`, `walletSchemeOf` | the protocol version of the SDK |
+| any other data: `sign`, `verify`, and the contract statements built on them, `signContractStatement`, `verifyContractStatement`, `signSaleAcceptance`, `verifySaleAcceptance` | the protocol version of the SDK |
 
 ```typescript
 import { CHAIN_ID } from 'streembit-bc-types';
@@ -198,38 +197,35 @@ configuredChainId();                                // 5; 0 while no network is 
   chain of the network; `configureNetwork(network, chainId)` registers the chain named. A chain id that is not in
   the list of that network is refused with "Unknown chain id … of <network>", and nothing is registered: a
   program with a wrong configuration can do nothing with the SDK.
-- **What it does.** `configureNetwork(network)` states the network of the running program. `NETWORK_VERSION` of
-  `streembit-bc-types` gives the protocol version of a network: the builders write that version into a
-  transaction, and `sign` and `verify` apply its rule. A name that is not a network is refused with "Unknown
-  network …", and states nothing.
+- **What it does.** `configureNetwork(network)` states the network of the running program, and with it the chain
+  id: the builders write that chain id into a transaction, the statement signers into a statement, and a contract
+  address is made with it. It does not decide the signature scheme. A name that is not a network is refused with
+  "Unknown network …", and states nothing.
 - **Who calls it, and where.** The program calls it, never the SDK, once, at its start, at the place where it
   already knows its network. A network has no default in the SDK: a default network is the program's own choice.
   - The Streembit node calls it in its start-up configuration, `initNodeConfig` of `node/src/app/appstart.ts`,
     right after its configuration is loaded, with the network of that configuration. This covers the node itself
-    and the bootstrap programs that start through the same function. The node signs and verifies data that is not
-    a transaction with it: the peer authentication, the set attestation a validator signs and a block carries,
-    the signatures a contract verifies and the signatures of a pending multisig request.
-  - The read mirror calls it at its start, before it authenticates to its peers.
-  - A script that signs outside a transaction, such as one that generates and checks keys, calls it with the
-    network it is run for.
+    and the bootstrap programs that start through the same function.
+  - The read mirror calls it at its start.
+  - A script that only creates and checks keys, or signs and verifies data that is not a transaction, needs none.
   - A wallet and a command line client call it at their start, with the network they run for: without it they
     build no transaction. They pass the same network to `createWalletFile`, which records it in the wallet file.
 - **While no network is stated.** `buildTransferTx`, `buildContractCallTx`, `createContractAddress`,
-  `encodeContractAddress`, `sign`, `verify`, the four statement functions, the two that verify included, and
-  `fetchStatus` and `requestFaucet` of the API client throw "The network is required: state it once with
-  configureNetwork. Nothing is built, signed or verified for an unknown network." A program that did not state
-  its network is told so; it is never answered "not valid" for that reason, and nothing is built, signed or
-  verified by a guessed version.
+  `encodeContractAddress`, the four statement functions, the two that verify included, and `fetchStatus` and
+  `requestFaucet` of the API client throw "The network is required: state it once with configureNetwork. Nothing
+  is built for an unknown network." A program that did not state its network is told so; it is never answered
+  "not valid" for that reason, and nothing is built for a guessed chain. `createKeyPair`, `walletSchemeOf`,
+  `sign` and `verify` need no network.
 - **The read mirror reports, it does not decide.** A read mirror registers its network with the SDK as every
   program does, and `fetchStatus()` of the API client answers what the mirror reports about itself: its chain id,
   protocol version and network name, its height and its tip. That answer is information. No program builds from
-  it: the chain id and the version of a transaction are those the program registered. The SDK compares the
+  it: the chain id of a transaction is the one the program registered, and its version the SDK's. The SDK compares the
   mirror's chain id with the registered one, and a mirror of another chain is refused with "The read API at <url>:
   it serves chain id …; this program is registered for chain id …", so a program pointed at the mirror of another
   chain is told so and shows no balance of that chain as its own.
 - **One network per process.** The stated network belongs to the process. A worker thread and a child process
   load the SDK again and state their network themselves if they build a transaction or a contract address or
-  call `sign`, `verify` or a statement function; one that only validates transactions or blocks needs none.
+  call a statement function; one that only signs, verifies or validates transactions or blocks needs none.
 
 ## One wallet in every client
 
@@ -240,7 +236,7 @@ client, because the three things that decide them are the SDK's and not the clie
 import { walletSchemeOf, createWalletFile, openWalletFile, seedFromMnemonic, findWalletAccount, findWalletAddress } from 'streembit-bc-sdk';
 import { discoverAddresses, nextWalletAddress, addWalletAccount, WalletRuleError } from 'streembit-bc-sdk/api';
 
-const file = await createWalletFile(mnemonic, password, { network });        // network: 'mainnet', 'testnet' or 'devnet'. A new wallet, and a wallet restored from its phrase: file.scheme is walletSchemeOf(network)
+const file = await createWalletFile(mnemonic, password, { network });        // network: 'mainnet', 'testnet' or 'devnet'. A new wallet, and a wallet restored from its phrase: file.scheme is walletSchemeOf()
 const seed = seedFromMnemonic(await openWalletFile(file, password));
 const found = await discoverAddresses(seed, file.scheme, file.metadata);     // { addresses, metadata }: the wallet stores found.metadata in its file
 const sender = findWalletAccount(seed, file.scheme, found.metadata, address);  // the key pair of an address of the wallet, or null
@@ -249,15 +245,14 @@ const account = await addWalletAccount(seed, file.scheme, next.metadata);    // 
 ```
 
 - **The scheme of the wallet.** A wallet derives every key with one signature scheme, and its wallet file records
-  it in the field `scheme`, beside `network`. The scheme of a new wallet follows from its
-  network: `walletSchemeOf(network)`, the scheme the protocol version of that network accepts, today
-  `ed25519+ml-dsa-65` on every network. No scheme is fixed in the SDK or in a client, so it changes with the
-  table of `streembit-bc-types`. A recovery phrase carries no scheme, so a wallet restored from its phrase has
-  `walletSchemeOf(network)` too, unless the client gives the scheme of the wallet:
+  it in the field `scheme`, beside `network`. The scheme of a new wallet is `walletSchemeOf()`, the scheme the
+  protocol version accepts, today `ed25519+ml-dsa-65`; it does not depend on the network. No scheme is fixed in a
+  client, so it changes with the table of `streembit-bc-types`. A recovery phrase carries no scheme, so a wallet
+  restored from its phrase has `walletSchemeOf()` too, unless the client gives the scheme of the wallet:
   `createWalletFile(mnemonic, password, { network, scheme })`. A wallet file is created only with a scheme the
-  protocol version of its network accepts: any other scheme is refused with "The signature scheme … of the wallet
-  is not accepted on <network>, protocol version 1", and a `network` that is not one of `mainnet`, `testnet` and
-  `devnet` with "Unknown network …". A client reads the scheme from the file and never states one of its own. A
+  protocol version accepts: any other scheme is refused with "The signature scheme … of the wallet is not accepted
+  by protocol version 1", and a `network` that is not one of `mainnet`, `testnet` and `devnet` with "Unknown
+  network …". A client reads the scheme from the file and never states one of its own. A
   file without a scheme, or with a scheme that is not implemented, is refused when it is opened.
 - **Discovery.** `discoverAddresses(seed, scheme, metadata)` finds the used addresses of the wallet on the read
   address. An address is used when its balance is above 0 or its sequence is above 0. The accounts are scanned in
@@ -394,14 +389,14 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `address` | user and contract addresses (two version bytes, 32-byte Blake2b-256 payload, 52 characters, `SB…` and `CB…`), a contract address with the chain id of the registered network, validation, `publicKeyOwnsAddress`; the Bitcoin address format check |
 | `keys` | BIP39 mnemonic of 24 words (12 words are refused) and its seed; `deriveFromSeed(seed, scheme, account, index)` gives the key pair and address of a scheme. How a scheme derives its secret from the seed is the scheme's rule in the crypto package; the SDK gives the coin type 19640701 (for `secp256k1`: `m/44'/19640701'/<account>'/0/<index>`; for `ed25519`, by SLIP-0010: `m/44'/19640701'/<account>'/0'/<index>'`, hardened at every level; for `ed25519+ml-dsa-65`: the Ed25519 key as for `ed25519`, and the seed of the ML-DSA-65 key from `m/44'/19640701'/<account>'/1'/<index>'`). `findWalletAccount` and `findWalletAddress`: the key pair, or the public key, of an address of the wallet |
 | `detached` | the compact form of a signature envelope: `createSignatureBytes`, `readSignatureBytes`, `signatureHash`, `signDetached`, `detachEnvelope`, `resolveEnvelope`, `mergeDetached`, `requireExactDetached` |
-| `signing` | signing and verifying through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; the registration of the program, `configureNetwork(network, chainId?)`, `configuredNetwork` and `configuredChainId`, whose protocol version `sign` and `verify` apply; every signature is made with the context string `streembit`, which a scheme without a context ignores |
+| `signing` | signing and verifying through the crypto package: `createKeyPair`, `keyPairOf`, `sign`, `verify`, `isPublicKey`, `isKeyPair`, `publicKeyBytes`, `isSchemeImplemented`; the registration of the program, `configureNetwork(network, chainId?)`, `configuredNetwork` and `configuredChainId`, which give the chain id; `sign` and `verify` need no network; every signature is made with the context string `streembit`, which a scheme without a context ignores |
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |
 | `transaction` | transfer and contract call builders, which write the chain id and the protocol version of the registered network, `serializeForSigning`, `computeTxId`, `validateAmount`; signing and multisig: `signTransaction` and `combineTxWithSigs`, which give the transaction with compact envelopes and its detached keys and signatures, `getTxSignatures`, `pendingTxId`; checking: `validateCompactSignatures`, `resolveTransaction`, and for the resolved copy `validateTransactionSignatures` and `validateTransactionAddressOwnership` |
 | `block` | the block hash, the creator's block signature, a compact approval with its detached part, and its verification with that part, by the protocol version of the block header, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance; signed with the chain id of the registered network, and verified for that network and chain |
 | `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |
-| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`); the file's `scheme` field is the signature scheme of the wallet's keys, `walletSchemeOf(network)` for a new wallet; a file is created only with a scheme the protocol version of its `network` accepts |
+| `walletfile` | wallet.json version 1: scrypt key derivation, AES-256-GCM, password policy; the password is checked and derived from in its Unicode NFC form; the sealed payload is `{mnemonic}`, a BIP39 mnemonic of 24 words (`createWalletFile`, `openWalletFile`, `changeWalletPassword`); the file's `scheme` field is the signature scheme of the wallet's keys, `walletSchemeOf()` for a new wallet; a file is created only with a scheme the protocol version accepts |
 | `api` | the API client of the read mirror and the Accountable Node, the checked reads of a public key, of the signatures of a signature hash and of a transaction with its signers, `fetchPublicKey`, `fetchSignature` and `fetchTransactionSignatures`, the address discovery of a wallet, `discoverAddresses`, and its next account and next address, `addWalletAccount` and `nextWalletAddress` (separate entry point) |
 
 The wallet file carries its scrypt parameters, so a file written with any parameter set opens with any
