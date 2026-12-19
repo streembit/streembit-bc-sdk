@@ -14,7 +14,7 @@
  * gives a fixed number of decimals for printing.
  */
 
-import { SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
+import { SBRIT_FEE_AMOUNT, AssetId } from 'streembit-bc-types';
 import { Dec } from './decimal';
 
 /** The number of decimal places of SBRIT: the smallest unit is 0.00000001 */
@@ -140,4 +140,9 @@ export function amountWithFee(amount: string): string {
 /** True when the balance is not below the amount plus the fee of a transaction */
 export function balanceCovers(balance: string, amount: string): boolean {
     return compareAmounts(balance, amountWithFee(amount)) >= 0;
+}
+
+/** What a client tells a user whose balance does not cover a transaction: the balance, and the amount plus the fee it is below */
+export function balanceShortfallText(balance: string, amount: string): string {
+    return `Balance ${balance} ${AssetId.SBRIT} is below the amount plus fee of ${amountWithFee(amount)} ${AssetId.SBRIT}`;
 }

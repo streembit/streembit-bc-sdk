@@ -473,6 +473,18 @@ export class ApiError extends Error {
     }
 }
 
+/**
+ * An error of a read or a submission as a user should read it: the message of the mirror or the node with its error
+ * code for reference, '<message> [<code>]', or the message alone when there is no code. Any other error gives its
+ * message, and a value that is not an error its text.
+ */
+export function describeApiError(error: unknown): string {
+    if (error instanceof ApiError) {
+        return error.code ? `${error.message} [${error.code}]` : error.message;
+    }
+    return error instanceof Error ? error.message : String(error);
+}
+
 /** Which address a call goes to: the read address for every read, the Accountable Node for the submission of a transaction. */
 type ApiAddress = 'node' | 'read';
 
@@ -801,6 +813,20 @@ export class WalletRuleError extends Error {
         this.reason = reason;
         this.accountIndex = accountIndex;
     }
+}
+
+/**
+ * A refusal by a rule of the wallet as a user should read it: what the rule found, what lifts it, and that nothing
+ * was changed. A client puts its own word before it, if it has one.
+ */
+export function describeWalletRule(error: WalletRuleError): string {
+    if (error.reason === 'address-gap') {
+        return `Account ${error.accountIndex} already has ${ADDRESS_GAP_LIMIT} addresses that wait for a payment. A new address can be made after one of them has been paid. No address was made.`;
+    }
+    if (error.reason === 'account-not-used') {
+        return `Account ${error.accountIndex}, the latest account, has not received a payment yet. A new account can be added after it has. No account was added.`;
+    }
+    return `${error.message}. Nothing was changed.`;
 }
 
 /** A new address of a wallet with the metadata that records it; the wallet stores the metadata in its file */

@@ -1532,3 +1532,30 @@ describe('the history entries of a wallet transaction', () => {
         assert.throws(() => api.walletHistoryEntries(record({ balanceChanges: [{ address: 'A', role: 'sent', change: '1e2' }] })), /Not a decimal amount: 1e2/);
     });
 });
+
+describe('the texts of an error for a user', () => {
+    it('describeApiError: the message with the code of the node or the mirror, or the message alone', () => {
+        assert.equal(api.describeApiError(new api.ApiError('Insufficient balance', 400, 'ERR_INSUFFICIENT_BALANCE')), 'Insufficient balance [ERR_INSUFFICIENT_BALANCE]');
+        assert.equal(api.describeApiError(new api.ApiError('The read API did not answer')), 'The read API did not answer');
+        assert.equal(api.describeApiError(new api.ApiError('Not found', 404, '')), 'Not found');
+        assert.equal(api.describeApiError(new Error('the file is locked')), 'the file is locked');
+        assert.equal(api.describeApiError('plain text'), 'plain text');
+        assert.equal(api.describeApiError(undefined), 'undefined');
+    });
+
+    it('describeWalletRule: the gap of unused addresses, with the limit of the SDK', () => {
+        const error = new api.WalletRuleError('Account 2 has 20 unused addresses after its last used one', 'address-gap', 2);
+        assert.equal(api.describeWalletRule(error), `Account 2 already has ${ADDRESS_GAP_LIMIT} addresses that wait for a payment. A new address can be made after one of them has been paid. No address was made.`);
+        assert.equal(ADDRESS_GAP_LIMIT, 20);
+    });
+
+    it('describeWalletRule: the latest account that has not been used', () => {
+        const error = new api.WalletRuleError('Account 3 has no used address yet', 'account-not-used', 3);
+        assert.equal(api.describeWalletRule(error), 'Account 3, the latest account, has not received a payment yet. A new account can be added after it has. No account was added.');
+    });
+
+    it('describeWalletRule: any other rule gives its own message and says nothing was changed', () => {
+        const error = new api.WalletRuleError('Account 9 is not an opened account of the wallet', 'account-not-opened', 9);
+        assert.equal(api.describeWalletRule(error), 'Account 9 is not an opened account of the wallet. Nothing was changed.');
+    });
+});
