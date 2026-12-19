@@ -65,6 +65,32 @@ const signed = async (sequence: number) => signTransaction(buildTransferTx({ fro
 const { txid } = await submitWithSequenceRetry(info.sequence + 1, signed);
 ```
 
+### Amounts
+
+An amount is a plain decimal string, as a transaction and the read API carry it. A client adds, compares and prints amounts with the SDK's functions and needs no decimal library of its own: the calculation is exact (`0.1 + 0.2` is `0.3`), a result has no exponent and no trailing zeros (`'0.00000001'`, never `'1e-8'`), and a string that is not a plain decimal (`'1e5'`, `'0x10'`, `'NaN'`, `' 1'`) is refused with `Not a decimal amount: <text>`.
+
+```typescript
+import { addAmounts, sumAmounts, compareAmounts, formatAmount, amountWithFee, balanceCovers } from 'streembit-bc-sdk';
+
+addAmounts('0.1', '0.2');                  // '0.3'
+sumAmounts(['142.5', '142.5', '0.01']);    // '285.01'
+compareAmounts('1', '1.0');                // 0; -1 when the first is below, 1 when it is above
+formatAmount('1.5');                       // '1.50000000', eight decimals for printing
+amountWithFee('1.5');                      // '1.51': the amount plus the fee of a transaction
+balanceCovers(info.balance, '1.5');        // true when the balance is not below the amount plus the fee
+```
+
+| Function | Gives |
+|---|---|
+| `addAmounts(a, b)`, `subtractAmounts(a, b)`, `sumAmounts(list)`, `negateAmount(a)` | the exact result; `sumAmounts([])` is `'0'` |
+| `multiplyAmount(a, factor)`, `divideAmount(a, divisor)` | the result cut to eight decimals: what is beyond them is dropped, never rounded up; a division by zero throws |
+| `compareAmounts(a, b)`, `isZeroAmount(a)`, `isNegativeAmount(a)`, `minAmount(a, b)`, `maxAmount(a, b)` | the comparison of the values, not of the texts |
+| `formatAmount(a, decimals = 8)` | a fixed number of decimals for printing; more decimals than asked for are rounded half up |
+| `amountWithFee(amount)`, `balanceCovers(balance, amount)` | the amount plus `SBRIT_FEE_AMOUNT`, and whether a balance covers it |
+| `SBRIT_DECIMALS` | `8` |
+
+`validateAmount` (module `transaction`) stays the check of an amount a user typed.
+
 ## Keys, signatures and schemes
 
 The shapes are those of `streembit-bc-types`:
@@ -393,6 +419,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |
 | `transaction` | transfer and contract call builders, which write the chain id and the protocol version of the registered network, `serializeForSigning`, `computeTxId`, `validateAmount`; signing and multisig: `signTransaction` and `combineTxWithSigs`, which give the transaction with compact envelopes and its detached keys and signatures, `getTxSignatures`, `pendingTxId`; checking: `validateCompactSignatures`, `resolveTransaction`, and for the resolved copy `validateTransactionSignatures` and `validateTransactionAddressOwnership` |
+| `amount` | amount arithmetic on decimal strings, exact and without a decimal library in the caller: `addAmounts`, `subtractAmounts`, `sumAmounts`, `negateAmount`, `multiplyAmount`, `divideAmount`, `compareAmounts`, `isZeroAmount`, `isNegativeAmount`, `minAmount`, `maxAmount`, `formatAmount`, `amountWithFee`, `balanceCovers`, `SBRIT_DECIMALS` |
 | `block` | the block hash, the creator's block signature, a compact approval with its detached part, and its verification with that part, by the protocol version of the block header, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance; signed with the chain id of the registered network, and verified for that network and chain |
 | `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |

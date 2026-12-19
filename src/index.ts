@@ -15,6 +15,7 @@ export * from './signing';
 export * from './detached';
 export * from './utility';
 export * from './transaction';
+export * from './amount';
 export * from './block';
 export * from './metadata';
 export * from './walletfile';
