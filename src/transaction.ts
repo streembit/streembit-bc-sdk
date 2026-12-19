@@ -45,6 +45,7 @@
 
 import type { Decimal } from 'decimal.js';
 import { Dec } from './decimal';
+import { isAmount, isZeroAmount, isNegativeAmount, compareAmounts } from './amount';
 import { TxType, AssetId, SBRIT_FEE_AMOUNT, ContractLocation, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import type { Transaction, TransferTransaction, ContractCallTransaction, BootstrapCallTx, TransactionSignature, TxSignParam, DetachedSignatures, TransactionSubmission } from 'streembit-bc-types';
 import { encodeDeterministicJSON, bytesToHex, concat, utf8ToBytes, hexToBytes, randomBytes } from './encoding';
@@ -98,20 +99,24 @@ export interface SignatureValidationResult {
     error?: string;
 }
 
-/** Positive decimal amount, optionally within [minAmount, maxAmount]. */
+/**
+ * True when the text is an amount a transaction may carry: a plain decimal (digits, optionally a point with digits
+ * after it) with at most eight decimals, above zero, and within [minAmount, maxAmount] when given. Everything else
+ * is refused, also what a decimal library would read: '.5', '1.', '+1', an exponent ('1e2'), another base ('0x10'),
+ * 'Infinity', 'NaN' and nine decimals. A minAmount or maxAmount that is not a plain decimal gives false.
+ */
 export function validateAmount(amount: string, options?: { minAmount?: string; maxAmount?: string }): boolean {
     try {
-        const amt = new Dec(amount);
-        if (amt.isNegative() || amt.isZero()) {
+        if (!isAmount(amount) || isZeroAmount(amount) || isNegativeAmount(amount)) {
             return false;
         }
         if (options?.minAmount) {
-            if (amt.lessThan(new Dec(options.minAmount))) {
+            if (compareAmounts(amount, options.minAmount) < 0) {
                 return false;
             }
         }
         if (options?.maxAmount) {
-            if (amt.greaterThan(new Dec(options.maxAmount))) {
+            if (compareAmounts(amount, options.maxAmount) > 0) {
                 return false;
             }
         }

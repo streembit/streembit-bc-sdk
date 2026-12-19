@@ -42,6 +42,18 @@ function cut(value: DecValue): DecValue {
     return value.toDecimalPlaces(SBRIT_DECIMALS, Dec.ROUND_DOWN);
 }
 
+/**
+ * True when the text is a plain decimal with at most the given number of decimals: the check of a text before it is
+ * used as an amount. Never throws. '1.50' has two decimals: trailing zeros count, so '1.000000000' has nine.
+ */
+export function isAmount(text: string, decimals: number = SBRIT_DECIMALS): boolean {
+    if (typeof text !== 'string' || !PLAIN_DECIMAL.test(text)) {
+        return false;
+    }
+    const point = text.indexOf('.');
+    return point === -1 || text.length - point - 1 <= decimals;
+}
+
 /** a + b */
 export function addAmounts(a: string, b: string): string {
     return write(read(a).plus(read(b)));

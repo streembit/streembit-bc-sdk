@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { SBRIT_FEE_AMOUNT, MINT_MAX_SUPPLY } from 'streembit-bc-types';
 import {
-    SBRIT_DECIMALS, addAmounts, subtractAmounts, sumAmounts, negateAmount, multiplyAmount, divideAmount, compareAmounts,
+    SBRIT_DECIMALS, isAmount, addAmounts, subtractAmounts, sumAmounts, negateAmount, multiplyAmount, divideAmount, compareAmounts,
     isZeroAmount, isNegativeAmount, minAmount, maxAmount, formatAmount, amountWithFee, balanceCovers
 } from '../src/index';
 
@@ -18,6 +18,36 @@ describe('amount arithmetic', () => {
     it('SBRIT has eight decimals and the fee is 0.01', () => {
         assert.equal(SBRIT_DECIMALS, 8);
         assert.equal(SBRIT_FEE_AMOUNT, '0.01');
+    });
+
+    describe('isAmount', () => {
+        it('is true for a plain decimal with at most eight decimals', () => {
+            for (const text of ['0', '1', '-1', '1.5', '0.00000001', '-0.01', '10000000', '9999999.99999999', '007', '1.50']) {
+                assert.equal(isAmount(text), true, text);
+            }
+        });
+
+        it('is false for more than eight decimals, where trailing zeros count', () => {
+            assert.equal(isAmount('0.000000001'), false);
+            assert.equal(isAmount('1.123456789'), false);
+            assert.equal(isAmount('1.000000000'), false);
+        });
+
+        it('takes another number of decimals', () => {
+            assert.equal(isAmount('1.5', 0), false);
+            assert.equal(isAmount('1', 0), true);
+            assert.equal(isAmount('1.123', 2), false);
+            assert.equal(isAmount('1.123456789', 9), true);
+        });
+
+        it('is false, and never throws, for what is not a plain decimal', () => {
+            for (const text of ['', ' ', ' 1', '1 ', '1.', '.5', '+1', '1e5', '1e-8', '0x10', 'NaN', 'Infinity', '1,5', '1.2.3', 'abc']) {
+                assert.equal(isAmount(text), false, JSON.stringify(text));
+            }
+            for (const value of [1, null, undefined, 1n, {}, ['1']]) {
+                assert.equal(isAmount(value as unknown as string), false);
+            }
+        });
     });
 
     describe('addAmounts', () => {

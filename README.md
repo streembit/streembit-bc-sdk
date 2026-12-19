@@ -87,9 +87,10 @@ balanceCovers(info.balance, '1.5');        // true when the balance is not below
 | `compareAmounts(a, b)`, `isZeroAmount(a)`, `isNegativeAmount(a)`, `minAmount(a, b)`, `maxAmount(a, b)` | the comparison of the values, not of the texts |
 | `formatAmount(a, decimals = 8)` | a fixed number of decimals for printing; more decimals than asked for are rounded half up |
 | `amountWithFee(amount)`, `balanceCovers(balance, amount)` | the amount plus `SBRIT_FEE_AMOUNT`, and whether a balance covers it |
+| `isAmount(text, decimals = 8)` | whether a text is a plain decimal with at most that many decimals; never throws |
 | `SBRIT_DECIMALS` | `8` |
 
-`validateAmount` (module `transaction`) stays the check of an amount a user typed.
+`validateAmount(amount, { minAmount?, maxAmount? })` (module `transaction`) is the check of an amount a user typed and of the amount a transaction carries; the node checks a transfer and a fee with it. It is true for a plain decimal with at most eight decimals, above zero and within the given bounds, and false for everything else, also for what a decimal library would read: `'.5'`, `'1.'`, `'+1'`, `'1e2'`, `'0x10'`, `'Infinity'`, `'NaN'` and nine decimals.
 
 ## Keys, signatures and schemes
 
@@ -419,7 +420,7 @@ with the transaction id, `stale` (the sender's sequence moved, request again) or
 | `versioned` | internal, not exported: the registered network, its chain id and its protocol version, the rule of which schemes a version accepts, and the one place where a signature is made or verified. `signing`, `transaction`, `block`, `statement` and `walletfile` call it; a program reaches none of it |
 | `utility` | the forms of a key outside the signing operations. The one string a person types, prints or keeps in a file, written and read by the crypto package: the public key string (`encodePublicKey`, `decodePublicKey`) and the secret string (`encodeSecret`, `decodeSecret`), each Base32 with its scheme and a checksum inside; the public key string is also the public key field of a contract statement; `samePublicKey`, the comparison of two stored keys |
 | `transaction` | transfer and contract call builders, which write the chain id and the protocol version of the registered network, `serializeForSigning`, `computeTxId`, `validateAmount`; signing and multisig: `signTransaction` and `combineTxWithSigs`, which give the transaction with compact envelopes and its detached keys and signatures, `getTxSignatures`, `pendingTxId`; checking: `validateCompactSignatures`, `resolveTransaction`, and for the resolved copy `validateTransactionSignatures` and `validateTransactionAddressOwnership` |
-| `amount` | amount arithmetic on decimal strings, exact and without a decimal library in the caller: `addAmounts`, `subtractAmounts`, `sumAmounts`, `negateAmount`, `multiplyAmount`, `divideAmount`, `compareAmounts`, `isZeroAmount`, `isNegativeAmount`, `minAmount`, `maxAmount`, `formatAmount`, `amountWithFee`, `balanceCovers`, `SBRIT_DECIMALS` |
+| `amount` | amount arithmetic on decimal strings, exact and without a decimal library in the caller: `isAmount`, `addAmounts`, `subtractAmounts`, `sumAmounts`, `negateAmount`, `multiplyAmount`, `divideAmount`, `compareAmounts`, `isZeroAmount`, `isNegativeAmount`, `minAmount`, `maxAmount`, `formatAmount`, `amountWithFee`, `balanceCovers`, `SBRIT_DECIMALS` |
 | `block` | the block hash, the creator's block signature, a compact approval with its detached part, and its verification with that part, by the protocol version of the block header, the attestation hash |
 | `statement` | signed off-chain contract statements: the canonical string, signing and verification with the signature envelope, the sale acceptance; signed with the chain id of the registered network, and verified for that network and chain |
 | `metadata` | the wallet file's record of handed-out addresses and labels: reading it, and `withAddressLabel(metadata, address, label)` for a label. It hands out no address |

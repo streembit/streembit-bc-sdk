@@ -904,8 +904,9 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
         it('validates amounts with the node decimal rule', () => {
             assert.ok(W.validateAmount('0.00000001'));
             assert.ok(W.validateAmount('100'));
-            assert.ok(W.validateAmount('1.123456789'));
-            assert.ok(W.validateAmount('1e3'));
+            assert.ok(W.validateAmount('1.12345678'));
+            assert.ok(W.validateAmount('10000000', { maxAmount: '10000000' }));
+            assert.ok(W.validateAmount('9999999.99999999', { minAmount: '0.00000001', maxAmount: '10000000' }));
             assert.ok(!W.validateAmount('0'));
             assert.ok(!W.validateAmount('-1'));
             assert.ok(!W.validateAmount('abc'));
@@ -913,6 +914,28 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.ok(!W.validateAmount('0.000000001', { minAmount: '0.00000001' }));
             assert.ok(W.validateAmount('5', { minAmount: '1', maxAmount: '10' }));
             assert.ok(!W.validateAmount('11', { maxAmount: '10' }));
+            assert.ok(!W.validateAmount('5', { minAmount: 'x' }));
+            assert.ok(!W.validateAmount('5', { maxAmount: '1e3' }));
+        });
+
+        it('refuses as an amount what is not a plain decimal with at most eight decimals, also as the node asks', () => {
+            // each of these was accepted while the check read the text with the decimal library
+            const refused = ['.5', '1.', '+1', '1e2', '1e3', '1E2', '1e-3', '0x10', '0b11', 'Infinity', 'NaN', '1.123456789', '1.000000000', ' 1', '1 ', '1,5', '1.2.3'];
+            for (const text of refused) {
+                assert.equal(W.validateAmount(text), false, JSON.stringify(text));
+                // the node's transfer and fee validators call it with the smallest unit as the minimum
+                assert.equal(W.validateAmount(text, { minAmount: '0.00000001' }), false, JSON.stringify(text));
+                assert.equal(W.validateAmount(text, { maxAmount: '10000000' }), false, JSON.stringify(text));
+            }
+            for (const value of [1, null, undefined, {}, ['1']]) {
+                assert.equal(W.validateAmount(value as unknown as string), false);
+            }
+        });
+
+        it('a transfer is not built with an amount that is not a plain decimal', () => {
+            for (const amount of ['.5', '1e2', 'NaN', 'Infinity', '0x10', '1.123456789']) {
+                assert.throws(() => W.buildTransferTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, amount, asset: AssetId.SBRIT, sequence: 1 }), /Amount must be a positive number/, amount);
+            }
             assert.throws(() => W.buildTransferTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, amount: '0', asset: AssetId.SBRIT, sequence: 1 }), /Amount must be a positive number/);
         });
 
