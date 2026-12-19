@@ -913,16 +913,20 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             }
         });
 
-        it('a contract call is built only with an amount that is a plain decimal with at most eight decimals and not negative', () => {
-            const call = (amount: string | undefined) => W.buildContractCallTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, method: 'ping', data: {}, codeHash: 'ab', sandboxHash: 'cd', location: ContractLocation.FS, amount, sequence: 1 });
-            assert.equal(call('0').amount, '0');
-            assert.equal(call('1.5').amount, '1.5');
-            assert.equal(call('0.00000001').amount, '0.00000001');
-            for (const amount of ['.5', '1.', '+1', '1e2', '0x10', 'Infinity', 'NaN', '1.123456789', ' 1']) {
-                assert.throws(() => call(amount), /^Error: Invalid amount format$/, JSON.stringify(amount));
+        it('a contract call and a bootstrap call take no amount: the built transaction carries amount 0 and the asset SBRIT', () => {
+            const params = { from: vectors.accounts[0].address, to: vectors.accounts[1].address, method: 'ping', data: {}, codeHash: 'ab', sandboxHash: 'cd', location: ContractLocation.FS, sequence: 1 };
+            const call = W.buildContractCallTx(params);
+            assert.equal(call.amount, '0');
+            assert.equal(call.asset, AssetId.SBRIT);
+            const bootstrap = W.buildBootstrapCallTx(params);
+            assert.equal(bootstrap.amount, '0');
+            assert.equal(bootstrap.asset, AssetId.SBRIT);
+            // an amount handed in beside the parameters, as code without type checking could, is not written
+            for (const amount of ['1.5', '0.00', '-1', 'abc']) {
+                const given = { ...params, amount } as unknown as Parameters<typeof W.buildContractCallTx>[0];
+                assert.equal(W.buildContractCallTx(given).amount, '0', amount);
+                assert.equal(W.buildBootstrapCallTx(given).amount, '0', amount);
             }
-            assert.throws(() => call('-1'), /^Error: Amount cannot be negative$/);
-            assert.throws(() => call('-0.00000001'), /^Error: Amount cannot be negative$/);
         });
 
         it('validates amounts with the node decimal rule', () => {
@@ -963,17 +967,14 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.throws(() => W.buildTransferTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, amount: '0', asset: AssetId.SBRIT, sequence: 1 }), /Amount must be a positive number/);
         });
 
-        it('contract call: parameterless call has empty data, string data and negative amounts are refused', () => {
+        it('contract call: parameterless call has empty data, string data is refused, the amount is 0', () => {
             const v = vectors.contractCall.tx;
             const base = { from: v.from, to: v.to, method: 'query', codeHash: v.codeHash, sandboxHash: v.sandboxHash, sequence: 3 };
             assert.equal(W.buildContractCallTx(base).data, '');
             assert.equal(W.buildContractCallTx({ ...base, data: null }).data, '6e756c6c', 'null encodes as JSON null, as the node does');
             assert.notEqual(W.serializeForSigning(W.buildContractCallTx({ ...base, data: null, salt: 's', timestamp: 1 })), W.serializeForSigning(W.buildContractCallTx({ ...base, salt: 's', timestamp: 1 })));
             assert.equal(W.buildContractCallTx(base).amount, '0');
-            assert.equal(W.buildContractCallTx({ ...base, amount: '2.5' }).amount, '2.5');
             assert.throws(() => W.buildContractCallTx({ ...base, data: 'abcd' as unknown as Record<string, unknown> }), /plain object/);
-            assert.throws(() => W.buildContractCallTx({ ...base, amount: '-1' }), /cannot be negative/);
-            assert.throws(() => W.buildContractCallTx({ ...base, amount: 'abc' }), /Invalid amount format/);
             assert.throws(() => W.buildContractCallTx({ ...base, method: ' ' }), /method name is required/);
             assert.throws(() => W.buildContractCallTx({ ...base, codeHash: '' }), /codeHash/);
         });
@@ -1037,9 +1038,9 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             assert.ok(!W.validateTransactionSignatures({ ...call, signature: detached }).valid);
             // the rules of the contract call hold for it
             assert.throws(() => W.buildBootstrapCallTx({ ...params, method: ' ' }), /method name is required/);
-            assert.throws(() => W.buildBootstrapCallTx({ ...params, amount: '-1' }), /cannot be negative/);
             assert.throws(() => W.buildBootstrapCallTx({ ...params, sandboxHash: '' }), /sandboxHash/);
             assert.equal(W.buildBootstrapCallTx({ ...params, data: undefined }).data, '');
+            assert.equal(bootstrap.amount, '0');
         });
     });
 

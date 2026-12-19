@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { SBRIT_FEE_AMOUNT, MINT_MAX_SUPPLY } from 'streembit-bc-types';
 import {
     SBRIT_DECIMALS, isAmount, addAmounts, subtractAmounts, sumAmounts, negateAmount, multiplyAmount, divideAmount, compareAmounts,
-    isZeroAmount, isNegativeAmount, minAmount, maxAmount, formatAmount, amountWithFee, balanceCovers, balanceShortfallText
+    isZeroAmount, isNegativeAmount, minAmount, maxAmount, formatAmount, amountWithFee, balanceCovers, balanceShortfallText, feeShortfallText
 } from '../src/index';
 
 /** One smallest unit of SBRIT */
@@ -292,6 +292,22 @@ describe('amount arithmetic', () => {
 
         it('refuses an amount that is not a plain decimal', () => {
             assert.throws(() => balanceShortfallText('1', '1e2'), /Not a decimal amount: 1e2/);
+        });
+    });
+
+    describe('feeShortfallText', () => {
+        it('names the balance and the fee, for a transaction that moves no amount', () => {
+            assert.equal(feeShortfallText('0.00999999'), 'Balance 0.00999999 SBRIT is below the fee of 0.01 SBRIT');
+            assert.equal(feeShortfallText('0'), `Balance 0 SBRIT is below the fee of ${SBRIT_FEE_AMOUNT} SBRIT`);
+        });
+
+        it('is the sentence of the case balanceCovers answers false for with amount 0', () => {
+            assert.equal(balanceCovers('0.00999999', '0'), false);
+            assert.equal(balanceCovers('0.01', '0'), true);
+        });
+
+        it('refuses a balance that is not a plain decimal', () => {
+            assert.throws(() => feeShortfallText('1e2'), /Not a decimal amount: 1e2/);
         });
     });
 

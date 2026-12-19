@@ -85,8 +85,6 @@ export interface ContractCallParams {
     sandboxHash: string;
     /** from the contract metadata; defaults to ContractLocation.FS */
     location?: ContractLocation;
-    /** defaults to '0' */
-    amount?: string;
     sequence: number;
     timestamp?: number;
     salt?: string;
@@ -206,7 +204,11 @@ export function buildTransferTx(p: TransferParams): TransferTransaction {
     };
 }
 
-/** Unsigned contract call, as the node's ContractCallTxCreator assembles it. */
+/**
+ * Unsigned contract call, as the node's ContractCallTxCreator assembles it. It takes no amount and no asset: a
+ * contract call moves value only through the parameters of its method, so the transaction's amount is always '0'
+ * and its asset SBRIT, written here. The node refuses a contract call with any other amount.
+ */
 export function buildContractCallTx(p: ContractCallParams): ContractCallTransaction {
     if (!p.from || p.from.length === 0) {
         throw new Error('Invalid or missing from field');
@@ -220,15 +222,6 @@ export function buildContractCallTx(p: ContractCallParams): ContractCallTransact
     if (p.data !== undefined && p.data !== null && typeof p.data === 'string') {
         throw new Error('Contract call data must be a plain object with field names');
     }
-    if (p.amount !== undefined && p.amount !== null && p.amount !== '') {
-        // a plain decimal with at most eight decimals, as validateAmount asks, and zero is allowed
-        if (!isAmount(p.amount)) {
-            throw new Error('Invalid amount format');
-        }
-        if (isNegativeAmount(p.amount)) {
-            throw new Error('Amount cannot be negative');
-        }
-    }
     if (!p.codeHash || p.codeHash.trim().length === 0) {
         throw new Error(`Invalid or missing codeHash for contract at address: ${p.to}`);
     }
@@ -241,7 +234,7 @@ export function buildContractCallTx(p: ContractCallParams): ContractCallTransact
         type: TxType.CONTRACT_CALL,
         from: p.from,
         to: p.to,
-        amount: p.amount || '0',
+        amount: '0',
         asset: AssetId.SBRIT,
         sequence: p.sequence,
         timestamp: p.timestamp ?? Date.now(),

@@ -142,6 +142,12 @@ export function balanceCovers(balance: string, amount: string): boolean {
     return compareAmounts(balance, amountWithFee(amount)) >= 0;
 }
 
+/** What a client tells a user whose balance does not cover the fee of a transaction that moves no amount, a contract call: the balance and the fee */
+export function feeShortfallText(balance: string): string {
+    read(balance);
+    return `Balance ${balance} ${AssetId.SBRIT} is below the fee of ${SBRIT_FEE_AMOUNT} ${AssetId.SBRIT}`;
+}
+
 /** What a client tells a user whose balance does not cover a transaction: the balance, and the amount plus the fee it is below */
 export function balanceShortfallText(balance: string, amount: string): string {
     return `Balance ${balance} ${AssetId.SBRIT} is below the amount plus fee of ${amountWithFee(amount)} ${AssetId.SBRIT}`;

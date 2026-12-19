@@ -419,7 +419,7 @@ describe('Public keys and signatures from the read mirror', () => {
     const first = createKeyPair(SCHEME_ED25519_MLDSA65);
     const second = createKeyPair(SCHEME_ED25519_MLDSA65);
     const sender = createUserAddress(first);
-    const callOf = (amount: string) => buildContractCallTx({ from: sender, to: CONTRACT, method: 'approve', data: { id: 1 }, codeHash: 'ab', sandboxHash: 'cd', amount, sequence: 1, timestamp: 1762077600000, salt: '00'.repeat(16) });
+    const callOf = (id: number) => buildContractCallTx({ from: sender, to: CONTRACT, method: 'approve', data: { id }, codeHash: 'ab', sandboxHash: 'cd', sequence: 1, timestamp: 1762077600000, salt: '00'.repeat(16) });
     const UNKNOWN = '0'.repeat(64);
 
     type Signer = { address: string; publicKey: SignerPublicKey; signatureHash: string; signature: string[] };
@@ -446,7 +446,7 @@ describe('Public keys and signatures from the read mirror', () => {
     }
 
     before(async () => {
-        answer = answerOf(await signTransaction(callOf('0'), [first, second]));
+        answer = answerOf(await signTransaction(callOf(1), [first, second]));
         mirror = createServer((req, res) => {
             mirrorHits.push(`${req.method} ${req.url}`);
             const found = answers[req.url || ''] ?? { status: 404, body: { error: 'ERR_KEY_NOT_FOUND', message: `Route GET ${req.url} not found` } };
@@ -569,11 +569,11 @@ describe('Public keys and signatures from the read mirror', () => {
     it('refuses a transaction whose signatures do not verify, although its id, keys and hashes fit', async () => {
         api.configureReadApi(mirrorUrl);
         // the signatures of another transaction, put into this one: every hash and the id fit, no signature verifies
-        const forged = answerOf(combineTxWithSigs(callOf('0'), await getTxSignatures(callOf('7'), [first, second])));
+        const forged = answerOf(combineTxWithSigs(callOf(1), await getTxSignatures(callOf(7), [first, second])));
         answers = { [signersPath(forged.txid)]: { status: 200, body: forged } };
         await assert.rejects(api.fetchTransactionSignatures(forged.txid), refusedWith(/does not verify: Signature 0: Invalid signature/));
         // a transaction without a signature
-        const unsigned = { ...answerOf({ transaction: callOf('0'), detached: { publicKeys: {}, signatures: {} } }) };
+        const unsigned = { ...answerOf({ transaction: callOf(1), detached: { publicKeys: {}, signatures: {} } }) };
         answers = { [signersPath(unsigned.txid)]: { status: 200, body: unsigned } };
         await assert.rejects(api.fetchTransactionSignatures(unsigned.txid), refusedWith(/does not verify: Signature array cannot be empty/));
     });
