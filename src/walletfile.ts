@@ -111,6 +111,15 @@ export const DEFAULT_SCRYPT_PARAMS: Readonly<ScryptParams> = Object.freeze({
 export const PASSWORD_MIN_LENGTH = 12;
 const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#^()_+=\-{}[\]|\\:;"'<>,.\/~`])/;
 
+/** What validatePassword asks of a password, as the lines a client shows before it asks for one */
+export const PASSWORD_REQUIREMENTS: readonly string[] = [
+    `Minimum ${PASSWORD_MIN_LENGTH} characters`,
+    'At least one lowercase letter (a-z)',
+    'At least one uppercase letter (A-Z)',
+    'At least one number (0-9)',
+    'At least one special character (!@#$%^&*() etc.)'
+];
+
 /** The password as it is checked and derived from: its Unicode NFC form. */
 function normalizePassword(password: string): string {
     return password.normalize('NFC');

@@ -43,13 +43,11 @@
  * The transaction types and the protocol constants come from streembit-bc-types; nothing is redeclared here.
  */
 
-import type { Decimal } from 'decimal.js';
-import { Dec } from './decimal';
 import { isAmount, isZeroAmount, isNegativeAmount, compareAmounts } from './amount';
 import { TxType, AssetId, SBRIT_FEE_AMOUNT, ContractLocation, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import type { Transaction, TransferTransaction, ContractCallTransaction, BootstrapCallTx, TransactionSignature, TxSignParam, DetachedSignatures, TransactionSubmission } from 'streembit-bc-types';
 import { encodeDeterministicJSON, bytesToHex, concat, utf8ToBytes, hexToBytes, randomBytes } from './encoding';
-import { blake2b256, createSalt } from './hashing';
+import { blake2b256, createSalt, isHashId } from './hashing';
 import { publicKeyOwnsAddress, isUserAddress } from './address';
 import { detachEnvelope, resolveEnvelope, mergeDetached } from './detached';
 import { isSchemeImplemented } from './signing';
@@ -223,13 +221,11 @@ export function buildContractCallTx(p: ContractCallParams): ContractCallTransact
         throw new Error('Contract call data must be a plain object with field names');
     }
     if (p.amount !== undefined && p.amount !== null && p.amount !== '') {
-        let callAmount: Decimal;
-        try {
-            callAmount = new Dec(p.amount);
-        } catch {
+        // a plain decimal with at most eight decimals, as validateAmount asks, and zero is allowed
+        if (!isAmount(p.amount)) {
             throw new Error('Invalid amount format');
         }
-        if (callAmount.lt('0')) {
+        if (isNegativeAmount(p.amount)) {
             throw new Error('Amount cannot be negative');
         }
     }
@@ -398,9 +394,6 @@ export function combineTxWithSigs<T extends ContractCallTransaction | BootstrapC
     return { transaction: { ...tx, signature: compact.signature }, detached: compact.detached };
 }
 
-/** The written form of a signature hash: 64 lower-case hex characters */
-const SIGNATURE_HASH = /^[0-9a-f]{64}$/;
-
 /**
  * The rules of the compact form, which a transaction carries its envelopes in: non-empty, at most
  * MAX_ALLOWED_SIGNATURES, every envelope has exactly the fields keysource, publickey, scheme, signature and
@@ -438,7 +431,7 @@ export function validateCompactSignatures(tx: Transaction): SignatureValidationR
         if (sig.publickey.length !== 1 || !isUserAddress(sig.publickey[0])) {
             return { valid: false, error: `Signature ${i}: Its publickey is not one user address` };
         }
-        if (sig.signature.length !== 1 || !SIGNATURE_HASH.test(sig.signature[0])) {
+        if (sig.signature.length !== 1 || !isHashId(sig.signature[0])) {
             return { valid: false, error: `Signature ${i}: Its signature is not one signature hash` };
         }
         if (!isSchemeImplemented(sig.scheme)) {

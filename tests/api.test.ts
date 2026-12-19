@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
-import { CHAIN_ID, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { ContractLocation, CHAIN_ID, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { NetworkName, SignerPublicKey, SignatureEnvelope, SignatureScheme, TransactionSubmission } from 'streembit-bc-types';
 
 import * as api from '../src/api';
@@ -26,6 +26,8 @@ const CONTRACT = 'CPnsvUmZ6imsKM1QYi5Bbi3cG2UUY5Dgm2';
 
 let server: Server;
 let lastBody = '';
+/** The location the node-like server reports for CONTRACT */
+let contractLocation: unknown = 'file_system';
 
 /** Answers like the node; records the paths it was asked, for the routing tests. */
 function handle(req: IncomingMessage, res: ServerResponse, hits: string[] = []): void {
@@ -45,7 +47,7 @@ function handle(req: IncomingMessage, res: ServerResponse, hits: string[] = []):
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=3`) return reply(200, { transactions: [{ txid: 'a2', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: { amount: '0.01', asset: 'SBRIT' } }, { txid: 'a3', type: 'mint', from: '', to: ACCOUNT, amount: '5', timestamp: 5, fee: null }] });
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=4`) return reply(200, { transactions: [{ txid: 'a4', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: { amount: '0.01' } }] });
         if (url === `/api/v1/accounts/${ACCOUNT}/transactions?limit=5`) return reply(200, { transactions: [{ txid: 'a5', type: 'transfer', from: ACCOUNT, to: CONTRACT, amount: '0.1', timestamp: 6, fee: '0.01' }] });
-        if (url === `/api/v1/contracts/${CONTRACT}`) return reply(200, { cid: CONTRACT, codeHash: 'ab', sandboxHash: 'cd', location: 'file_system' });
+        if (url === `/api/v1/contracts/${CONTRACT}`) return reply(200, { cid: CONTRACT, codeHash: 'ab', sandboxHash: 'cd', location: contractLocation });
         if (url === '/api/v1/transactions' && req.method === 'POST') return reply(200, { txid: 'f'.repeat(64), status: 'included' });
         if (url === '/api/v1/accounts/bad') return reply(200, { address: 'bad' });
         if (url === '/api/v1/accounts/html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<html>'); return; }
@@ -81,6 +83,23 @@ describe('Accountable Node API client', () => {
         assert.equal(list[0].amount, '1');
         assert.equal(list[0].method, undefined);
         assert.deepEqual(await api.fetchContract(CONTRACT), { cid: CONTRACT, codeHash: 'ab', sandboxHash: 'cd', location: 'file_system' });
+    });
+
+    it('reads the location of a contract as one of ContractLocation and refuses an answer with another value', async () => {
+        try {
+            contractLocation = ContractLocation.VM;
+            assert.equal((await api.fetchContract(CONTRACT)).location, ContractLocation.VM);
+            contractLocation = ContractLocation.FS;
+            assert.equal((await api.fetchContract(CONTRACT)).location, ContractLocation.FS);
+            for (const unknown of ['somewhere', 'FILE_SYSTEM', '']) {
+                contractLocation = unknown;
+                await assert.rejects(api.fetchContract(CONTRACT), (err: unknown) => err instanceof api.ApiError && /"location"/.test(err.message), JSON.stringify(unknown));
+            }
+            contractLocation = 7;
+            await assert.rejects(api.fetchContract(CONTRACT), (err: unknown) => err instanceof api.ApiError && /"location"/.test(err.message));
+        } finally {
+            contractLocation = 'file_system';
+        }
     });
 
     it('reads the fee of each transaction of an address, and none for a transaction that paid none', async () => {
@@ -1438,5 +1457,78 @@ describe('Address discovery from the read mirror', () => {
             assert.deepEqual(asked, []);
             assert.deepEqual(nodeHits, []);
         });
+    });
+});
+describe('the history entries of a wallet transaction', () => {
+    const TXID = 'ab'.repeat(32);
+    const record = (over: Partial<api.WalletTransactionRecord> = {}): api.WalletTransactionRecord => ({
+        txid: TXID, type: 'transfer', from: 'A', to: 'B', amount: '1.5', asset: 'SBRIT', timestamp: 1700000000000,
+        blockCount: 5, position: 0, fee: { amount: '0.01', asset: 'SBRIT' }, balanceChanges: [], ...over
+    });
+
+    it('the sender of a transfer: a send to the recipient, the fee taken out of the change and given beside it', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ balanceChanges: [{ address: 'A', role: 'sent', change: '-1.51' }] })), [
+            { walletAddress: 'A', category: 'send', amount: '-1.5', fee: '0.01', otherParty: 'B' }
+        ]);
+    });
+
+    it('the recipient of a transfer: a receive without a fee', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ balanceChanges: [{ address: 'B', role: 'received', change: '1.5' }] })), [
+            { walletAddress: 'B', category: 'receive', amount: '1.5', otherParty: 'B' }
+        ]);
+    });
+
+    it('a transfer between two addresses of the wallet: one entry for each change, in the mirror\'s order', () => {
+        const entries = api.walletHistoryEntries(record({ balanceChanges: [{ address: 'B', role: 'received', change: '1.5' }, { address: 'A', role: 'sent', change: '-1.51' }] }));
+        assert.deepEqual(entries.map(entry => [entry.walletAddress, entry.category, entry.amount, entry.fee]), [['B', 'receive', '1.5', undefined], ['A', 'send', '-1.5', '0.01']]);
+    });
+
+    it('the sender\'s own change of a call that moved no value: a send of zero with the fee', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ type: 'contract_call', to: 'C', amount: '0', method: 'ping', balanceChanges: [{ address: 'A', role: 'sent', change: '-0.01' }] })), [
+            { walletAddress: 'A', category: 'send', amount: '0', fee: '0.01', otherParty: 'C' }
+        ]);
+    });
+
+    it('an address a contract paid or took from: the sign of the change decides, and no fee', () => {
+        const entries = api.walletHistoryEntries(record({ type: 'contract_call', to: 'C', amount: '0', balanceChanges: [{ address: 'X', role: 'contract', change: '25' }, { address: 'Y', role: 'contract', change: '-25' }, { address: 'Z', role: 'contract', change: '0' }] }));
+        assert.deepEqual(entries, [
+            { walletAddress: 'X', category: 'receive', amount: '25', otherParty: 'X' },
+            { walletAddress: 'Y', category: 'send', amount: '-25', otherParty: 'C' },
+            { walletAddress: 'Z', category: 'receive', amount: '0', otherParty: 'Z' }
+        ]);
+    });
+
+    it('a sender whose balance went up in the same transaction: a receive, and the fee it paid is still given', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ type: 'contract_call', to: 'C', amount: '0', balanceChanges: [{ address: 'A', role: 'sent', change: '9.99' }] })), [
+            { walletAddress: 'A', category: 'receive', amount: '10', fee: '0.01', otherParty: 'A' }
+        ]);
+    });
+
+    it('a mint allocation: a receive, the transaction has no fee', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ type: 'mint', from: 'SYSTEM_MINT', to: 'SYSTEM_MINT', amount: '0', fee: undefined, balanceChanges: [{ address: 'V', role: 'received', change: '50' }] })), [
+            { walletAddress: 'V', category: 'receive', amount: '50', otherParty: 'V' }
+        ]);
+    });
+
+    it('the attester credited the fee: a receive of the fee amount', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ balanceChanges: [{ address: 'N', role: 'fee', change: '0.01' }] })), [
+            { walletAddress: 'N', category: 'receive', amount: '0.01', otherParty: 'N' }
+        ]);
+    });
+
+    it('a fee in another asset than the transaction\'s is not taken out of the change', () => {
+        assert.deepEqual(api.walletHistoryEntries(record({ fee: { amount: '0.01', asset: 'OTHER' }, balanceChanges: [{ address: 'A', role: 'sent', change: '-1.5' }] })), [
+            { walletAddress: 'A', category: 'send', amount: '-1.5', otherParty: 'B' }
+        ]);
+    });
+
+    it('gives amounts as plain decimals without trailing zeros, also the smallest unit', () => {
+        const entries = api.walletHistoryEntries(record({ balanceChanges: [{ address: 'A', role: 'sent', change: '-0.01000001' }, { address: 'B', role: 'received', change: '0.00000001' }, { address: 'D', role: 'received', change: '2.50' }] }));
+        assert.deepEqual(entries.map(entry => entry.amount), ['-0.00000001', '0.00000001', '2.5']);
+    });
+
+    it('gives no entry for a transaction without balance changes, and refuses a change that is not a decimal', () => {
+        assert.deepEqual(api.walletHistoryEntries(record()), []);
+        assert.throws(() => api.walletHistoryEntries(record({ balanceChanges: [{ address: 'A', role: 'sent', change: '1e2' }] })), /Not a decimal amount: 1e2/);
     });
 });

@@ -137,11 +137,12 @@
  * it called: "the node API at <url>" or "the read API at <url>".
  */
 
-import { ErrorCode } from 'streembit-bc-types';
+import { ErrorCode, ContractLocation } from 'streembit-bc-types';
 import type { StateDiffRole, ContractCallTransaction, Transaction, TransactionSignature, TransactionSubmission, DetachedSignatures, SignerPublicKey, SignatureScheme, PublicKeySource, SignatureSource, PendingMultisigTx, PendingMultisigStatus, PendingMultisigSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission, MultisigSignatureResponse, MultisigSubmitResponse } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from './encoding';
 import { encodePublicKey } from './utility';
 import { Dec } from './decimal';
+import { addAmounts, isZeroAmount, isNegativeAmount } from './amount';
 import { deriveAddressOnly } from './keys';
 import { createUserAddress } from './address';
 import { signatureHash, requireExactDetached } from './detached';
@@ -206,7 +207,8 @@ export interface ContractMeta {
     cid: string;
     codeHash: string;
     sandboxHash: string;
-    location: string;
+    /** where the contract's code runs, one of ContractLocation; fetchContract refuses an answer with another value */
+    location: ContractLocation;
 }
 
 export interface TransactionRecord {
@@ -247,6 +249,39 @@ export interface WalletTransactionRecord {
     fee?: WalletTransactionFee;
     /** what the transaction did to each of the listed addresses it touched, one row per address; from, to and amount do not say it for an address a contract paid or for the attester's fee */
     balanceChanges: WalletBalanceChange[];
+}
+
+/** One balance change of a wallet address as a line of the wallet's history: what walletHistoryEntries gives */
+export interface WalletHistoryEntry {
+    /** the wallet address the change belongs to */
+    walletAddress: string;
+    /** send: the address gave value, or it is the sender and its amount is zero; receive: every other change */
+    category: 'send' | 'receive';
+    /** signed plain decimal string: the change of the address without the fee, e.g. "-1.5" for the sender of 1.5 and "1.5" for its recipient */
+    amount: string;
+    /** the fee this address paid for the transaction, as the transaction carries it (positive); absent for an address that paid none */
+    fee?: string;
+    /** the address on the other side: the transaction's recipient for a send, the wallet address itself for a receive */
+    otherParty: string;
+}
+
+/**
+ * The history entries of one transaction of a wallet: one entry for each balance change, in the mirror's order.
+ * The sender's change holds the amount and the fee together; the fee is taken out of it and given beside it, when
+ * it was paid in the transaction's asset. The sign of what remains decides between send and receive; a remainder
+ * of zero is a send only for the sender, which is the sender's own change of a call that moved no value.
+ * Labels, account indexes and the printed form of an amount are the client's.
+ */
+export function walletHistoryEntries(record: WalletTransactionRecord): WalletHistoryEntry[] {
+    return record.balanceChanges.map(change => {
+        const sent = change.role === 'sent';
+        const fee = sent && record.fee && record.fee.asset === record.asset ? record.fee.amount : undefined;
+        const amount = fee ? addAmounts(change.change, fee) : addAmounts(change.change, '0');
+        const send = isZeroAmount(amount) ? sent : isNegativeAmount(amount);
+        const entry: WalletHistoryEntry = { walletAddress: change.address, category: send ? 'send' : 'receive', amount, otherParty: send ? record.to : change.address };
+        if (fee) entry.fee = fee;
+        return entry;
+    });
 }
 
 /** What a transaction did to one address, as the chain's state diff records it and the mirror keeps it */
@@ -1048,6 +1083,13 @@ export async function fetchTransactionSignatures(txid: string): Promise<Transact
     }
 }
 
+/** The location of a contract as the chain names it. Throws when the answer carries a value that is not a ContractLocation. */
+function expectContractLocation(location: string): ContractLocation {
+    const known = Object.values(ContractLocation).find(value => value === location);
+    if (!known) throw new ApiError(`The contract response has an unknown "location": ${location}`);
+    return known;
+}
+
 /** The contract metadata a call transaction must carry: the chain's acct/<cid>/meta record of the active version. From the read address, as every read. */
 export function fetchContract(cid: string): Promise<ContractMeta> {
     return request('read', ENDPOINTS.contract(cid), { method: 'GET' }, body => {
@@ -1056,7 +1098,7 @@ export function fetchContract(cid: string): Promise<ContractMeta> {
             cid: typeof body.cid === 'string' ? body.cid : cid,
             codeHash: expectString(body, 'codeHash', 'contract'),
             sandboxHash: expectString(body, 'sandboxHash', 'contract'),
-            location: expectString(body, 'location', 'contract')
+            location: expectContractLocation(expectString(body, 'location', 'contract'))
         };
     });
 }

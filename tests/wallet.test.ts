@@ -46,7 +46,7 @@ import * as blake from 'blakejs';
 import { SIGNATURE_SCHEMES as CRYPTO_SCHEMES, implementedSchemes } from 'streembit-bc-crypto';
 import { ed25519 as nobleEd25519 } from '@noble/curves/ed25519.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { TxType, SYSTEM_MINT_ADDRESS, MintReward, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS } from 'streembit-bc-types';
+import { TxType, ContractLocation, SYSTEM_MINT_ADDRESS, MintReward, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519, SCHEME_ED25519_MLDSA65, SCHEME_SECP256K1, SCHEME_SECP256K1_MLDSA65, SCHEME_MLDSA65, SCHEME_MLDSA87, SIGNATURE_SCHEMES, SIGNATURE_CONTEXT_TEXT, CHAIN_ID, CHAIN_SCHEMES, CHAIN_VERSION, NETWORKS, NETWORK_CHAIN_IDS } from 'streembit-bc-types';
 import type { Transaction, MintTx, TransferTransaction, ContractCallTransaction, TransactionSignature, TxSignParam, SignerPublicKey, SignatureScheme, NetworkName, DetachedSignatures } from 'streembit-bc-types';
 
 import * as W from '../src';
@@ -901,6 +901,30 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
             await assert.rejects(W.signTransaction(W.buildTransferTx({ from: v.from, to: v.to, amount: '1', asset: AssetId.SBRIT, sequence: 1 }), [node.key]), /^Error: Signer does not control the from address$/);
         });
 
+        it('isHashId: 64 lower-case hex characters, the form of a transaction id, a signature hash and a multisig request id', () => {
+            assert.equal(W.isHashId('ab'.repeat(32)), true);
+            assert.equal(W.isHashId('0123456789abcdef'.repeat(4)), true);
+            assert.equal(W.isHashId(W.computeTxId(W.buildTransferTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, amount: '1', asset: AssetId.SBRIT, sequence: 1 }))), true);
+            for (const text of ['', 'ab'.repeat(31), 'ab'.repeat(33), 'AB'.repeat(32), 'ab'.repeat(31) + 'aG', ' ' + 'ab'.repeat(32), 'ab'.repeat(32) + '\n', '0x' + 'ab'.repeat(31)]) {
+                assert.equal(W.isHashId(text), false, JSON.stringify(text));
+            }
+            for (const value of [null, undefined, 1, {}, ['ab'.repeat(32)]]) {
+                assert.equal(W.isHashId(value as unknown as string), false);
+            }
+        });
+
+        it('a contract call is built only with an amount that is a plain decimal with at most eight decimals and not negative', () => {
+            const call = (amount: string | undefined) => W.buildContractCallTx({ from: vectors.accounts[0].address, to: vectors.accounts[1].address, method: 'ping', data: {}, codeHash: 'ab', sandboxHash: 'cd', location: ContractLocation.FS, amount, sequence: 1 });
+            assert.equal(call('0').amount, '0');
+            assert.equal(call('1.5').amount, '1.5');
+            assert.equal(call('0.00000001').amount, '0.00000001');
+            for (const amount of ['.5', '1.', '+1', '1e2', '0x10', 'Infinity', 'NaN', '1.123456789', ' 1']) {
+                assert.throws(() => call(amount), /^Error: Invalid amount format$/, JSON.stringify(amount));
+            }
+            assert.throws(() => call('-1'), /^Error: Amount cannot be negative$/);
+            assert.throws(() => call('-0.00000001'), /^Error: Amount cannot be negative$/);
+        });
+
         it('validates amounts with the node decimal rule', () => {
             assert.ok(W.validateAmount('0.00000001'));
             assert.ok(W.validateAmount('100'));
@@ -1020,6 +1044,24 @@ describe(`Wallet core against the vectors (${vectors.generatedBy.repository} ${v
     });
 
     describe('wallet file', () => {
+        it('the requirement lines say what the password policy asks', () => {
+            assert.deepEqual(W.PASSWORD_REQUIREMENTS, [
+                'Minimum 12 characters',
+                'At least one lowercase letter (a-z)',
+                'At least one uppercase letter (A-Z)',
+                'At least one number (0-9)',
+                'At least one special character (!@#$%^&*() etc.)'
+            ]);
+            assert.equal(W.PASSWORD_REQUIREMENTS[0], `Minimum ${W.PASSWORD_MIN_LENGTH} characters`);
+            // one password that breaks each line alone, and one that keeps all five
+            assert.ok(!W.validatePassword('Aa1#Aa1#Aa1').isValid);
+            assert.ok(!W.validatePassword('AAAAAAAAAA1#').isValid);
+            assert.ok(!W.validatePassword('aaaaaaaaaa1#').isValid);
+            assert.ok(!W.validatePassword('Aaaaaaaaaaa#').isValid);
+            assert.ok(!W.validatePassword('Aaaaaaaaaaa1').isValid);
+            assert.ok(W.validatePassword('Aaaaaaaaaa1#').isValid);
+        });
+
         it('applies the password policy', () => {
             assert.ok(W.validatePassword(vectors.walletFile.password).isValid);
             assert.ok(!W.validatePassword('short').isValid);

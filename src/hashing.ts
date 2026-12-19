@@ -32,6 +32,18 @@ export function doubleHash256(data: Uint8Array): Uint8Array {
     return nobleSha256(nobleSha256(data));
 }
 
+/** The written form of a hash that names a record: 64 lower-case hex characters */
+const HASH_ID = /^[0-9a-f]{64}$/;
+
+/**
+ * True when the text is written as a transaction id, a signature hash or a multisig request id is: 64 lower-case
+ * hex characters. Never throws. It says nothing about whether such a record exists. A client that also takes
+ * upper case lowers the text first.
+ */
+export function isHashId(text: string): boolean {
+    return typeof text === 'string' && HASH_ID.test(text);
+}
+
 /** Transaction salt: first 16 bytes (32 hex chars) of Blake2b-256 over the deterministic JSON of the input. */
 export function createSalt(saltData: string): string {
     const encoded = encodeDeterministicJSON(saltData);
